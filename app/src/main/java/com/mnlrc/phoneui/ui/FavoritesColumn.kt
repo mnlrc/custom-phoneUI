@@ -76,6 +76,8 @@ fun FavoritesColumn(
     onRemove: (ComponentName) -> Unit,
     /** Called when a touch starts on the apps (without taking it, so the list can still scroll). */
     onTouchStart: () -> Unit = {},
+    /** Pick-up wave, 0..1 while it passes down the apps (0 otherwise). */
+    wave: () -> Float = { 0f },
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
@@ -199,7 +201,10 @@ fun FavoritesColumn(
                         .height(slot)
                         .graphicsLayer {
                             translationY = y.value
-                            translationX = leanDir * lift * 18.dp.toPx()
+                            val bump = waveBump(wave(), index, entries.size)
+                            translationX = leanDir * (lift * 18.dp.toPx() + bump * 12.dp.toPx())
+                            scaleX = 1f + bump * 0.05f
+                            scaleY = 1f + bump * 0.05f
                             alpha = dim
                         },
                 ) {

@@ -71,7 +71,7 @@ object FaceDownTracker {
                 override fun onReceive(c: Context, intent: Intent) {
                     when (intent.action) {
                         Intent.ACTION_SCREEN_OFF -> { markScreenOff(); onScreenOff(); DeepNight.syncDnd(c) }
-                        Intent.ACTION_SCREEN_ON -> { markScreenOn(); onScreenOn(); DeepNight.syncDnd(c) }
+                        Intent.ACTION_SCREEN_ON -> { markScreenOn(); onScreenOn(); DeepNight.syncDnd(c); screenOns++ }
                     }
                 }
             },
@@ -84,7 +84,7 @@ object FaceDownTracker {
             app,
             object : BroadcastReceiver() {
                 override fun onReceive(c: Context, intent: Intent) {
-                    if (intent.action == Intent.ACTION_USER_PRESENT) markUnlock()
+                    if (intent.action == Intent.ACTION_USER_PRESENT) { markUnlock(); screenOns++ }
                 }
             },
             IntentFilter(Intent.ACTION_USER_PRESENT),
@@ -117,7 +117,7 @@ object FaceDownTracker {
         // Forget per-day totals older than KEEP_DAYS.
         val oldest = today.minusDays(KEEP_DAYS)
         prefs.all.keys
-            .filter { it.startsWith("off:") || it.startsWith("wakes:") || it.startsWith("unlocks:") }
+            .filter { it.startsWith("off:") || it.startsWith("wakes:") || it.startsWith("unlocks:") || it.startsWith("unlockTimes:") }
             .filter { k -> runCatching { LocalDate.parse(k.substringAfter(':')).isBefore(oldest) }.getOrDefault(false) }
             .forEach { edit.remove(it) }
         edit.apply()
@@ -138,9 +138,21 @@ object FaceDownTracker {
 
     private fun markUnlock() {
         val today = LocalDate.now()
-        prefs.edit().putInt("unlocks:$today", prefs.getInt("unlocks:$today", 0) + 1).apply()
+        val times = prefs.getString("unlockTimes:$today", "").orEmpty()
+        prefs.edit()
+            .putInt("unlocks:$today", prefs.getInt("unlocks:$today", 0) + 1)
+            .putString("unlockTimes:$today", if (times.isEmpty()) "${System.currentTimeMillis()}" else "$times,${System.currentTimeMillis()}")
+            .apply()
         version++
     }
+
+    /** When the phone was unlocked during [day] (epoch millis). */
+    fun unlockTimesOn(day: LocalDate): List<Long> =
+        prefs.getString("unlockTimes:$day", "").orEmpty().split(',').mapNotNull { it.toLongOrNull() }
+
+    /** Bumped each time the screen turns on (home replays its "wake reveal"). */
+    var screenOns by mutableIntStateOf(0)
+        private set
 
     /** How many times the phone was unlocked during [day]. */
     fun unlocksOn(day: LocalDate): Int = prefs.getInt("unlocks:$day", 0)

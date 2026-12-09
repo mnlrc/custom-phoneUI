@@ -1,5 +1,16 @@
 package com.mnlrc.phoneui.ui
 
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.ui.geometry.Offset
+import com.mnlrc.phoneui.data.Fx
 import android.provider.Settings
 import android.content.Intent
 import com.mnlrc.phoneui.data.LocalNightTint
@@ -207,6 +218,46 @@ fun HomeScreen(
         moods.entry(today) == null && (answerEarly || (UiSettings.moodEnabled && moods.shouldAsk(today, now.hour)))
     }
     var writing by remember { mutableStateOf(false) }
+
+    // --- Motion effects (Settings → Motion). All stop while low power is on, deep night is on,
+    // or home is off screen; the constant ones tick at 15 fps (6 fps once idle).
+    val still = LocalLowPower.current
+    val anyConstant = Fx.entries.any { it.constant && UiSettings.fxOn(it) }
+    val ambient = rememberAmbientTime(running = !still && anyConstant, idle = idle)
+    val breathing = !still && UiSettings.fxOn(Fx.BREATHING)
+    val motionFx = rememberMotion(
+        tilt = !still && UiSettings.fxOn(Fx.TILT),
+        pickup = !still && UiSettings.fxOn(Fx.PICKUP),
+    )
+    val ripples = rememberRipples()
+    val reveal = remember { Animatable(1f) }
+    LaunchedEffect(FaceDownTracker.screenOns) {
+        if (FaceDownTracker.screenOns > 0 && UiSettings.fxOn(Fx.WAKE) && !still) {
+            reveal.snapTo(0f)
+            delay(120) // let the display finish turning on, so the reveal is actually seen
+            reveal.animateTo(1f, tween(480, easing = FastOutSlowInEasing))
+        }
+    }
+    val wave = remember { Animatable(0f) }
+    LaunchedEffect(motionFx.pickups.intValue) {
+        if (motionFx.pickups.intValue > 0) {
+            wave.snapTo(0f)
+            wave.animateTo(1f, tween(900, easing = LinearEasing))
+            wave.snapTo(0f)
+        }
+    }
+    // Window positions (plain holders: read while drawing, never recompose).
+    val clockAt = remember { arrayOfNulls<Offset>(1) }
+    val outerAt = remember { arrayOf(Offset.Zero) }
+    val stars = remember(FaceDownTracker.version, today) { FaceDownTracker.unlockTimesOn(today) }
+    val clockFx = ClockFx(
+        breath = { if (breathing) breathAt(ambient.floatValue) else 0f },
+        tilt = { motionFx.tilt.value },
+        reveal = { reveal.value },
+        shimmer = !still && UiSettings.fxOn(Fx.SHIMMER),
+        midnight = !still && UiSettings.fxOn(Fx.MIDNIGHT),
+        onCenter = { clockAt[0] = it },
+    )
     LaunchedEffect(askMood) { if (!askMood) writing = false }
 
     // Weather: refreshed whenever home comes back (at most every 30 min).
@@ -227,6 +278,32 @@ fun HomeScreen(
     val pull = remember { Animatable(0f) }
     LaunchedEffect(resumes) { pull.snapTo(0f) }
 
+    val ripplesOn = !still && UiSettings.fxOn(Fx.RIPPLES)
+    Box(
+        Modifier
+            .fillMaxSize()
+            .onGloballyPositioned { outerAt[0] = it.positionInWindow() }
+            .pointerInput(ripplesOn) {
+                if (!ripplesOn) return@pointerInput
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        event.changes.forEach { if (it.changedToDown()) ripples.add(it.position) }
+                    }
+                }
+            },
+    ) {
+    AmbientBackground(
+        minute = now.hour * 60 + now.minute,
+        night = night,
+        ink = LocalInk.current,
+        time = { ambient.floatValue },
+        breath = { if (breathing) breathAt(ambient.floatValue) else 0f },
+        glowCenter = { clockAt[0]?.minus(outerAt[0]) },
+        stars = if (UiSettings.fxOn(Fx.CONSTELLATION)) stars else emptyList(),
+        ripples = ripples,
+        modifier = Modifier.fillMaxSize(),
+    )
     Box(
         Modifier
             .fillMaxSize()
@@ -306,6 +383,7 @@ fun HomeScreen(
                         onFaceDownClick = { showDashboard = true },
                     )
                 },
+                fx = clockFx,
                 modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 48.dp),
             )
 
@@ -329,6 +407,14 @@ fun HomeScreen(
                 Box(
                     Modifier
                         .fillMaxWidth()
+                        .graphicsLayer {
+                            // Tilt depth: the apps drift the other way, so home has layers.
+                            val t = motionFx.tilt.value
+                            val r = revealStep(reveal.value, 2)
+                            translationX = -t.x * 6.dp.toPx()
+                            translationY = -t.y * 6.dp.toPx() + (1f - r) * 10.dp.toPx()
+                            alpha = r
+                        }
                         .padding(bottom = 132.dp)
                         .verticalScroll(favScroll, enabled = favScroll.maxValue > 0)
                         .padding(end = 36.dp, start = 36.dp),
@@ -350,12 +436,14 @@ fun HomeScreen(
                             onMove = if (deep >= DeepNight.SLEEP) { _, _ -> } else actions::moveFavorite,
                             onRemove = if (deep >= DeepNight.SLEEP) { _ -> } else actions::removeFavorite,
                             onTouchStart = { touchOnApp[0] = true },
+                            wave = { wave.value },
                             modifier = Modifier.align(Alignment.BottomEnd),
                         )
                     }
                 }
             }
         }
+    }
     }
 
     if (showSettings) {
@@ -424,6 +512,12 @@ fun HomeScreen(
                             "",
                         ) { showSwipePicker = true },
                     ),
+                ),
+                SettingSection(
+                    "Motion",
+                    Fx.entries.map { f ->
+                        SettingChoice(f.label, listOf("On", "Off"), if (UiSettings.fxOn(f)) 0 else 1) { UiSettings.chooseFx(f, it == 0) }
+                    },
                 ),
                 SettingSection(
                     "Night",
@@ -571,6 +665,7 @@ private fun Clock(
     onDateClick: (Rect?) -> Unit,
     under: @Composable () -> Unit,
     info: @Composable () -> Unit,
+    fx: ClockFx,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -584,7 +679,17 @@ private fun Clock(
         }
     }
 
-    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(
+        modifier.graphicsLayer {
+            // Tilt depth: the clock floats a little toward the lean. Wake reveal: it rises in first.
+            val t = fx.tilt()
+            val r = revealStep(fx.reveal(), 0)
+            translationX = t.x * 10.dp.toPx()
+            translationY = t.y * 10.dp.toPx() + (1f - r) * 10.dp.toPx()
+            alpha = r
+        },
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
         val clockScale = UiSettings.clockScale
         val battery = rememberBatteryState()
         val time = @Composable {
@@ -594,6 +699,10 @@ private fun Clock(
                 weight = FontWeight.Thin,
                 color = LocalInk.current,
                 onClick = onTimeClick,
+                modifier = Modifier
+                    .onGloballyPositioned { fx.onCenter(it.boundsInWindow().center) }
+                    .graphicsLayer { alpha = 1f - 0.2f * fx.breath() }
+                    .shimmer(fx.shimmer, Color.White),
             )
         }
         // Amber at night, white otherwise.
@@ -615,18 +724,45 @@ private fun Clock(
                 Spacer(Modifier.height(14.dp))
             }
         }
-        PressableText(
-            text = now.format(DateTimeFormatter.ofPattern("EEEE d MMMM", Locale.getDefault())),
-            fontSize = 17f,
-            weight = FontWeight.Normal,
-            color = if (LocalNight.current) LocalNightTint.current.soft else Color(0xFFAAAAAA),
-            onClick = onDateClick,
-        )
+        // Midnight date: the old date drops away and the new one settles in.
+        val dateText = now.format(DateTimeFormatter.ofPattern("EEEE d MMMM", Locale.getDefault()))
+        val dateColor = if (LocalNight.current) LocalNightTint.current.soft else Color(0xFFAAAAAA)
+        AnimatedContent(
+            targetState = dateText,
+            transitionSpec = {
+                if (!fx.midnight) EnterTransition.None togetherWith ExitTransition.None
+                else (slideInVertically(tween(700, delayMillis = 250)) { -it } + fadeIn(tween(500, delayMillis = 250))) togetherWith
+                    (slideOutVertically(tween(600)) { it * 2 } + fadeOut(tween(450)))
+            },
+            label = "date",
+            modifier = Modifier.graphicsLayer { alpha = revealStep(fx.reveal(), 1) },
+        ) { text ->
+            PressableText(
+                text = text,
+                fontSize = 17f,
+                weight = FontWeight.Normal,
+                color = dateColor,
+                onClick = onDateClick,
+            )
+        }
         under()
         Spacer(Modifier.height(10.dp))
         info()
     }
 }
+
+/** What the clock needs for its motion effects (each a cheap read during drawing). */
+class ClockFx(
+    val breath: () -> Float,
+    val tilt: () -> Offset,
+    val reveal: () -> Float,
+    val shimmer: Boolean,
+    val midnight: Boolean,
+    val onCenter: (Offset) -> Unit,
+)
+
+/** Wake reveal, step [k] (0 clock, 1 date, 2 apps): each starts a little after the one before. */
+internal fun revealStep(r: Float, k: Int): Float = (r * 1.6f - k * 0.3f).coerceIn(0f, 1f)
 
 /** Fades content in and out (usable inside any layout scope). */
 @Composable
@@ -792,6 +928,7 @@ private fun PressableText(
     weight: FontWeight,
     color: Color,
     onClick: (Rect?) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -806,7 +943,7 @@ private fun PressableText(
         color = color,
         fontSize = fontSize.sp,
         fontWeight = weight,
-        modifier = Modifier
+        modifier = modifier
             .onGloballyPositioned { coords = it }
             .graphicsLayer {
                 scaleX = scale

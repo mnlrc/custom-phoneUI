@@ -11,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
@@ -40,6 +41,24 @@ enum class TextColor(val label: String, val color: Color) {
     WHITE("White", Color(0xFFFFFFFF)),
     WARM("Warm", Color(0xFFFFE8CC)),
     DIM("Dim grey", Color(0xFF9A9A9A)),
+}
+
+/**
+ * Home's motion effects ("Motion" in settings). [constant] ones run all the time while home is on
+ * screen (at a low frame rate); the others play briefly when something happens.
+ */
+enum class Fx(val label: String, val constant: Boolean, val default: Boolean = true) {
+    BREATHING("Breathing clock", true),
+    SHIMMER("Shimmer", true),
+    TILT("Tilt depth", true, default = false),
+    GLOW("Time glow", true),
+    SKY("Sky", true),
+    AURORA("Night aurora", true),
+    CONSTELLATION("Day constellation", true),
+    WAKE("Wake reveal", false),
+    PICKUP("Pick-up wave", false),
+    MIDNIGHT("Midnight date", false),
+    RIPPLES("Touch ripples", false),
 }
 
 /** What the small line under the clock shows. */
@@ -148,6 +167,13 @@ object UiSettings {
     var nightTint by mutableStateOf(NightTint.MONO)
         private set
 
+    private val fx = mutableStateMapOf<Fx, Boolean>()
+
+    /** Is this motion effect turned on? */
+    fun fxOn(f: Fx): Boolean = fx[f] ?: f.default
+
+    fun chooseFx(f: Fx, on: Boolean) { fx[f] = on; sp.edit().putBoolean("fx_${f.name}", on).apply() }
+
     /** Deep night level 0..3 (see DeepNight). */
     var deepNight by mutableIntStateOf(0)
         private set
@@ -162,6 +188,7 @@ object UiSettings {
         nightEnd = sp.getInt("nightEnd", 7 * 60)
         nightApps = sp.getInt("nightApps", 2).coerceIn(1, MAX_APPS)
         deepNight = sp.getInt("deepNight", 0).coerceIn(0, 3)
+        Fx.entries.forEach { fx[it] = sp.getBoolean("fx_${it.name}", it.default) }
         nightTint = runCatching { NightTint.valueOf(sp.getString("nightTint", null)!!) }.getOrDefault(NightTint.MONO)
     }
 

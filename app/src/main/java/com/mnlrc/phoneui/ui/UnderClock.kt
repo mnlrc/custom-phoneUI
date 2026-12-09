@@ -84,7 +84,16 @@ fun UnderClockLine(
         }
     }
 
-    val nextEvent by produceState<CalEvent?>(null, mode, tick) {
+    // Calendar edits (from any app) refresh the line right away.
+    var calendarChanges by remember { mutableIntStateOf(0) }
+    if (mode == UnderClock.EVENT) {
+        DisposableEffect(Unit) {
+            val unwatch = CalendarRepository(context).watch { calendarChanges++ }
+            onDispose { unwatch() }
+        }
+    }
+
+    val nextEvent by produceState<CalEvent?>(null, mode, tick, calendarChanges) {
         value = if (mode != UnderClock.EVENT) null else withContext(Dispatchers.IO) { nextEvent(context) }
     }
     val alarmAt = remember(mode, tick, alarmChanges) {
@@ -141,22 +150,28 @@ fun UnderClockLine(
     }
 }
 
-/** The next event that hasn't ended yet, within a week (timed events first if they start sooner). */
+/**
+ * The next event: the first timed event that hasn't started yet, or an all-day event on a later
+ * day if that comes first. An event already in progress and today's all-day events (holidays,
+ * birthdays…) don't count as "next". Looks up to 60 days ahead.
+ */
 private fun nextEvent(context: Context): CalEvent? {
     if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) return null
     val now = System.currentTimeMillis()
-    val events = runCatching { CalendarRepository(context).instances(now - 86_400_000L, now + 7 * 86_400_000L) }.getOrDefault(emptyList())
-    val today = LocalDate.now()
+    val zone = ZoneId.systemDefault()
+    val today = LocalDate.now(zone)
+    val events = runCatching { CalendarRepository(context).instances(now - 86_400_000L, now + 60 * 86_400_000L) }.getOrDefault(emptyList())
     return events
-        .filter { e ->
+        .mapNotNull { e ->
             if (e.allDay) {
-                // All-day events are stored in UTC: keep today's and later ones.
+                // All-day events are stored in UTC: compare them as dates.
                 val day = Instant.ofEpochMilli(e.begin).atZone(ZoneId.of("UTC")).toLocalDate()
-                !day.isBefore(today)
-            } else e.end > now
+                if (day.isAfter(today)) e to day.atStartOfDay(zone).toInstant().toEpochMilli() else null
+            } else {
+                if (e.begin >= now) e to e.begin else null
+            }
         }
-        .minByOrNull { e ->
-            if (e.allDay) Instant.ofEpochMilli(e.begin).atZone(ZoneId.of("UTC")).toLocalDate().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
-            else e.begin
-        }
+        // Same start: timed events before all-day ones.
+        .minWithOrNull(compareBy<Pair<CalEvent, Long>> { it.second }.thenBy { it.first.allDay })
+        ?.first
 }
