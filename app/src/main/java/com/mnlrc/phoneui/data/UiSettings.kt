@@ -45,9 +45,18 @@ enum class TextColor(val label: String, val color: Color) {
 /** What the small line under the clock shows. */
 enum class UnderClock(val label: String) { NONE("Nothing"), ALARM("Next alarm"), EVENT("Next event") }
 
-/** Night mode colors: the text turns a soft warm grey and the battery amber. */
-val NightInk = Color(0xFFC8B497)
-val NightAmber = Color(0xFFFFB13B)
+/**
+ * Night mode palettes: [ink] for the main text, [soft] for secondary text (date, info line),
+ * [battery] for the ring or line. All are dimmed, so night turns the lights down.
+ */
+enum class NightTint(val label: String, val ink: Color, val soft: Color, val battery: Color) {
+    MONO("Dim", Color(0xFF8C8C8C), Color(0xFF5E5E5E), Color(0xFF6A6A6A)),
+    SEPIA("Sepia", Color(0xFFA6957F), Color(0xFF6E6354), Color(0xFF85745F)),
+    RED("Red", Color(0xFFA8443C), Color(0xFF6E2C27), Color(0xFF8A322B)),
+
+    /** Deep night level 3 (not offered as a choice): a darker, dimmer red. */
+    DEEP("Deep", Color(0xFF7E2E28), Color(0xFF4C1C18), Color(0xFF5E211D)),
+}
 
 /** Launcher-wide display settings. */
 object UiSettings {
@@ -136,6 +145,12 @@ object UiSettings {
         private set
     var nightApps by mutableIntStateOf(2)
         private set
+    var nightTint by mutableStateOf(NightTint.MONO)
+        private set
+
+    /** Deep night level 0..3 (see DeepNight). */
+    var deepNight by mutableIntStateOf(0)
+        private set
 
     private fun loadMore() {
         textColor = runCatching { TextColor.valueOf(sp.getString("textColor", null)!!) }.getOrDefault(TextColor.WHITE)
@@ -146,6 +161,8 @@ object UiSettings {
         nightStart = sp.getInt("nightStart", 22 * 60)
         nightEnd = sp.getInt("nightEnd", 7 * 60)
         nightApps = sp.getInt("nightApps", 2).coerceIn(1, MAX_APPS)
+        deepNight = sp.getInt("deepNight", 0).coerceIn(0, 3)
+        nightTint = runCatching { NightTint.valueOf(sp.getString("nightTint", null)!!) }.getOrDefault(NightTint.MONO)
     }
 
     fun chooseTextColor(c: TextColor) { textColor = c; sp.edit().putString("textColor", c.name).apply() }
@@ -155,6 +172,8 @@ object UiSettings {
     fun chooseNightEnabled(on: Boolean) { nightEnabled = on; sp.edit().putBoolean("nightEnabled", on).apply() }
     fun chooseNightStart(min: Int) { nightStart = Math.floorMod(min, 24 * 60); sp.edit().putInt("nightStart", nightStart).apply() }
     fun chooseNightEnd(min: Int) { nightEnd = Math.floorMod(min, 24 * 60); sp.edit().putInt("nightEnd", nightEnd).apply() }
+    fun chooseDeepNight(level: Int) { deepNight = level.coerceIn(0, 3); sp.edit().putInt("deepNight", deepNight).apply() }
+    fun chooseNightTint(t: NightTint) { nightTint = t; sp.edit().putString("nightTint", t.name).apply() }
     fun chooseNightApps(n: Int) { nightApps = n.coerceIn(1, MAX_APPS); sp.edit().putInt("nightApps", nightApps).apply() }
 
     /** Is [minuteOfDay] inside the night window (which may cross midnight)? */

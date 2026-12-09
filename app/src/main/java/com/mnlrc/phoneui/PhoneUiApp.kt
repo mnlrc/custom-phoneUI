@@ -9,6 +9,7 @@ class PhoneUiApp : Application() {
     override fun onCreate() {
         super.onCreate()
         UiSettings.init(this)
+        com.mnlrc.phoneui.data.DeepNight.init(this)
         FaceDownTracker.start(this)
     }
 }

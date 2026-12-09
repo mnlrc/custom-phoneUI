@@ -17,6 +17,8 @@
 
     <!-- Face-down timer: keeps the CPU awake ~1 s at screen-off to read the accelerometer. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Deep night level 3 turns Do Not Disturb on and off (the user grants it in settings). -->
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
 
     <!-- Lets the launcher see every app that has a launcher icon. -->
     <queries>

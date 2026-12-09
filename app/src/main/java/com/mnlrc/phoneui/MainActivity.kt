@@ -1,5 +1,13 @@
 package com.mnlrc.phoneui
 
+import androidx.compose.runtime.LaunchedEffect
+import com.mnlrc.phoneui.ui.NightGateOverlay
+import com.mnlrc.phoneui.ui.NightGate
+import com.mnlrc.phoneui.data.formatMinute
+import com.mnlrc.phoneui.data.NightTint
+import com.mnlrc.phoneui.data.LocalNightTint
+import com.mnlrc.phoneui.data.LocalDeepNight
+import com.mnlrc.phoneui.data.DeepNight
 import android.app.Activity
 import android.app.ActivityOptions
 import android.appwidget.AppWidgetHost
@@ -25,7 +33,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.CompositionLocalProvider
 import com.mnlrc.phoneui.data.LocalInk
 import com.mnlrc.phoneui.data.LocalNight
-import com.mnlrc.phoneui.data.NightInk
 import com.mnlrc.phoneui.data.TextColor
 import com.mnlrc.phoneui.data.UiSettings
 import com.mnlrc.phoneui.data.rememberNightActive
@@ -130,13 +137,19 @@ class MainActivity : ComponentActivity(), HomeActions {
 
         setContent {
             val night = rememberNightActive()
+            val deep = if (night) UiSettings.deepNight else 0
+            val tint = if (deep >= DeepNight.SLEEP) NightTint.DEEP else UiSettings.nightTint
             val ink = when {
-                night && UiSettings.textColor != TextColor.DIM -> NightInk
+                night -> tint.ink
                 else -> UiSettings.textColor.color
             }
+            // Do Not Disturb follows level 3 while the launcher is open (and on screen on/off).
+            LaunchedEffect(deep >= DeepNight.SLEEP) { DeepNight.syncDnd(this@MainActivity) }
             CompositionLocalProvider(
-                LocalLowPower provides rememberLowPowerActive(),
+                LocalLowPower provides (rememberLowPowerActive() || deep >= DeepNight.STILL),
                 LocalNight provides night,
+                LocalDeepNight provides deep,
+                LocalNightTint provides tint,
                 LocalInk provides ink,
             ) {
             LauncherPager(
@@ -154,6 +167,7 @@ class MainActivity : ComponentActivity(), HomeActions {
                 onResetWidget = ::resetWidget,
                 onBackground = onBackground,
             )
+            nightGate?.let { NightGateOverlay(it) { nightGate = null } }
             }
         }
     }
@@ -174,6 +188,7 @@ class MainActivity : ComponentActivity(), HomeActions {
 
     override fun onResume() {
         super.onResume()
+        DeepNight.syncDnd(this)
         resumes++
     }
 
@@ -206,7 +221,30 @@ class MainActivity : ComponentActivity(), HomeActions {
      * without, the system default transition is used.
      */
     override fun launch(component: android.content.ComponentName, bounds: Rect?) {
-        if (!repo.launch(component, bounds, scaleUp(bounds))) toast("Couldn't open this app")
+        val label = apps.firstOrNull { it.component == component }?.label ?: "this app"
+        nightGated(component.packageName, label) {
+            if (!repo.launch(component, bounds, scaleUp(bounds))) toast("Couldn't open this app")
+        }
+    }
+
+    /** Shown over everything during deep night (hold to open, or "not now"). */
+    private var nightGate by mutableStateOf<NightGate?>(null)
+
+    /**
+     * Deep night: level 3 only lets through home's apps, the clock and the calendar; level 2 asks
+     * for a short hold first. Otherwise opens right away.
+     */
+    private fun nightGated(pkg: String?, label: String, open: () -> Unit) {
+        val level = DeepNight.levelNow()
+        if (level >= DeepNight.SLEEP && (pkg == null || pkg !in DeepNight.allowedPackages(this, CLOCK_PACKAGES))) {
+            nightGate = NightGate.Blocked("$label is asleep\nuntil ${formatMinute(UiSettings.nightEnd)}")
+            return
+        }
+        if (level >= DeepNight.HOLD) {
+            nightGate = NightGate.Hold(label, open)
+            return
+        }
+        open()
     }
 
     private fun scaleUp(bounds: Rect?): Bundle? = bounds?.let {
@@ -270,11 +308,14 @@ class MainActivity : ComponentActivity(), HomeActions {
     override fun openBrowser() {
         val anim = ActivityOptions.makeCustomAnimation(this, R.anim.slide_up_in, R.anim.fade_back).toBundle()
         // The app chosen in settings, if it is still installed; otherwise the default browser.
-        val chosen = UiSettings.swipeUpApp?.let { ComponentName.unflattenFromString(it) }
-        if (chosen != null && apps.any { it.component == chosen } && repo.launch(chosen, null, anim)) return
-        val browser = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_BROWSER)
-        val web = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com"))
-        if (!start(browser, anim, web)) toast("No browser found")
+        val chosen = UiSettings.swipeUpApp?.let { ComponentName.unflattenFromString(it) }?.takeIf { c -> apps.any { it.component == c } }
+        val label = chosen?.let { c -> apps.first { it.component == c }.label } ?: "The browser"
+        nightGated(chosen?.packageName, label) {
+            if (chosen != null && repo.launch(chosen, null, anim)) return@nightGated
+            val browser = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_BROWSER)
+            val web = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com"))
+            if (!start(browser, anim, web)) toast("No browser found")
+        }
     }
 
     override fun openClock(bounds: Rect?) {

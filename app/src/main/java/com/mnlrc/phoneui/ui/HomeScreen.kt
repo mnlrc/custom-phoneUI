@@ -1,5 +1,10 @@
 package com.mnlrc.phoneui.ui
 
+import android.provider.Settings
+import android.content.Intent
+import com.mnlrc.phoneui.data.LocalNightTint
+import com.mnlrc.phoneui.data.LocalDeepNight
+import com.mnlrc.phoneui.data.DeepNight
 import android.Manifest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -31,7 +36,7 @@ import com.mnlrc.phoneui.data.formatDuration
 import android.content.ComponentName
 import com.mnlrc.phoneui.data.LocalInk
 import com.mnlrc.phoneui.data.LocalNight
-import com.mnlrc.phoneui.data.NightAmber
+import com.mnlrc.phoneui.data.NightTint
 import com.mnlrc.phoneui.data.TextColor
 import com.mnlrc.phoneui.data.UnderClock
 import com.mnlrc.phoneui.data.formatMinute
@@ -135,8 +140,15 @@ fun HomeScreen(
     val byComponent = remember(apps) { apps.associateBy { it.component } }
     // At night, only the first few apps stay on home.
     val night = LocalNight.current
+    val deep = LocalDeepNight.current
     val shownApps = if (night) minOf(UiSettings.nightApps, UiSettings.maxApps) else UiSettings.maxApps
-    val entries = favorites.mapNotNull { byComponent[it] }.take(shownApps)
+    val appContext = LocalContext.current
+    val deepHome = remember(apps, deep) {
+        if (deep < DeepNight.SLEEP) emptySet() else DeepNight.homePackages(appContext)
+    }
+    // Deep night level 3: home holds only WhatsApp, Phone and Messages.
+    val entries = if (deep >= DeepNight.SLEEP) apps.filter { it.component.packageName in deepHome }
+    else favorites.mapNotNull { byComponent[it] }.take(shownApps)
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val thresholdPx = with(density) { SWIPE_THRESHOLD_DP.dp.toPx() }
@@ -299,8 +311,13 @@ fun HomeScreen(
 
             // The middle of the screen: today's question, when it's time.
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                FadeVisibility(askMood) {
-                    MoodCard(store = moods, day = today, onWriting = { writing = it })
+                val parked = remember(DeepNight.version, night) { if (night) null else DeepNight.parked() }
+                when {
+                    deep >= DeepNight.SLEEP -> ParkThought(onWriting = { writing = it })
+                    parked != null -> MorningThought(parked)
+                    else -> FadeVisibility(askMood) {
+                        MoodCard(store = moods, day = today, onWriting = { writing = it })
+                    }
                 }
             }
 
@@ -329,8 +346,9 @@ fun HomeScreen(
                             entries = entries,
                             resumes = resumes,
                             onLaunch = actions::launch,
-                            onMove = actions::moveFavorite,
-                            onRemove = actions::removeFavorite,
+                            // At deep night these aren't your favorites: nothing to move or remove.
+                            onMove = if (deep >= DeepNight.SLEEP) { _, _ -> } else actions::moveFavorite,
+                            onRemove = if (deep >= DeepNight.SLEEP) { _ -> } else actions::removeFavorite,
                             onTouchStart = { touchOnApp[0] = true },
                             modifier = Modifier.align(Alignment.BottomEnd),
                         )
@@ -415,6 +433,29 @@ fun HomeScreen(
                             listOf("On", "Off"),
                             if (UiSettings.nightEnabled) 0 else 1,
                         ) { UiSettings.chooseNightEnabled(it == 0) },
+                        SettingChoice(
+                            "Night color",
+                            NightTint.entries.filter { it != NightTint.DEEP }.map { it.label },
+                            UiSettings.nightTint.ordinal,
+                        ) { UiSettings.chooseNightTint(NightTint.entries[it]) },
+                        SettingChoice(
+                            "Deep night",
+                            DeepNight.LABELS,
+                            UiSettings.deepNight,
+                        ) { UiSettings.chooseDeepNight(it) },
+                        SettingItem(
+                            DeepNight.DESCRIPTIONS[UiSettings.deepNight],
+                            null,
+                            "",
+                            closes = false,
+                        ) {},
+                    ) + (
+                        if (UiSettings.deepNight >= DeepNight.SLEEP && !DeepNight.canSetDnd(context)) listOf(
+                            SettingItem("Allow Do Not Disturb", null, "So level 3 can silence the night") {
+                                context.startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            },
+                        ) else emptyList()
+                    ) + listOf(
                         SettingStepper(
                             "From",
                             formatMinute(UiSettings.nightStart),
@@ -556,7 +597,7 @@ private fun Clock(
             )
         }
         // Amber at night, white otherwise.
-        val tint = if (LocalNight.current) NightAmber else Color.White
+        val tint = if (LocalNight.current) LocalNightTint.current.battery else Color.White
         when (UiSettings.batteryStyle) {
             BatteryStyle.RING -> {
                 BatteryRing(battery = battery, modifier = Modifier.size(232.dp * clockScale), tint = tint) { time() }
@@ -578,7 +619,7 @@ private fun Clock(
             text = now.format(DateTimeFormatter.ofPattern("EEEE d MMMM", Locale.getDefault())),
             fontSize = 17f,
             weight = FontWeight.Normal,
-            color = Color(0xFFAAAAAA),
+            color = if (LocalNight.current) LocalNightTint.current.soft else Color(0xFFAAAAAA),
             onClick = onDateClick,
         )
         under()
@@ -606,7 +647,7 @@ private fun InfoLine(
     onWeatherLongClick: () -> Unit,
     onFaceDownClick: () -> Unit,
 ) {
-    val gray = Color(0xFFAAAAAA)
+    val gray = if (LocalNight.current) LocalNightTint.current.soft else Color(0xFFAAAAAA)
     Row(
         horizontalArrangement = Arrangement.spacedBy(18.dp),
         verticalAlignment = Alignment.CenterVertically,

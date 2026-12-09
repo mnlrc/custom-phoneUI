@@ -99,6 +99,8 @@ fun FavoritesColumn(
     // Launch state.
     var launching by remember { mutableStateOf<ComponentName?>(null) }
     LaunchedEffect(resumes) { launching = null }
+    // If the app didn't open after all (e.g. the night hold was cancelled), undim the others.
+    LaunchedEffect(launching) { if (launching != null) { kotlinx.coroutines.delay(1500); launching = null } }
 
     var toRemove by remember { mutableStateOf<AppEntry?>(null) }
 

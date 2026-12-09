@@ -120,7 +120,7 @@ fun UnderClockLine(
         if (line != null) {
             Text(
                 line,
-                color = Color(0xFF8A8A8A),
+                color = if (com.mnlrc.phoneui.data.LocalNight.current) com.mnlrc.phoneui.data.LocalNightTint.current.soft else Color(0xFF8A8A8A),
                 fontSize = 14.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

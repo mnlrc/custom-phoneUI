@@ -1,5 +1,8 @@
 package com.mnlrc.phoneui.ui
 
+import com.mnlrc.phoneui.data.UiSettings
+import com.mnlrc.phoneui.data.LocalDeepNight
+import com.mnlrc.phoneui.data.DeepNight
 import android.appwidget.AppWidgetHostView
 import android.appwidget.AppWidgetProviderInfo
 import android.content.ComponentName
@@ -90,7 +93,9 @@ fun LauncherPager(
         // Keyboard: opens as soon as the finger lets go and the pager is heading to the app list,
         // and closes the moment you start dragging away (or anything sends you elsewhere).
         val dragging by pager.interactionSource.collectIsDraggedAsState()
-        val keyboardWanted = !dragging && pager.targetPage == PAGE_APPS && pager.currentPage == PAGE_APPS
+        // Deep night level 3 locks the app list: no keyboard either.
+        val listLocked = LocalDeepNight.current >= DeepNight.SLEEP
+        val keyboardWanted = !listLocked && !dragging && pager.targetPage == PAGE_APPS && pager.currentPage == PAGE_APPS
         LaunchedEffect(keyboardWanted, resumes) {
             if (keyboardWanted) {
                 delay(30) // let the page attach before requesting focus
@@ -129,7 +134,7 @@ fun LauncherPager(
             modifier = Modifier.fillMaxSize().background(Color.Black),
         ) { page ->
             when (page) {
-                PAGE_APPS -> AppListScreen(
+                PAGE_APPS -> if (listLocked) LockedList() else AppListScreen(
                     apps = apps,
                     favorites = favorites,
                     query = query,
@@ -165,5 +170,23 @@ fun LauncherPager(
                 )
             }
         }
+    }
+}
+
+/** Deep night level 3: the app list rests until morning. */
+@Composable
+private fun LockedList() {
+    val soft = com.mnlrc.phoneui.data.LocalNightTint.current.soft
+    androidx.compose.foundation.layout.Box(
+        androidx.compose.ui.Modifier.fillMaxSize(),
+        contentAlignment = androidx.compose.ui.Alignment.Center,
+    ) {
+        androidx.compose.material3.Text(
+            "the app list is asleep\nuntil ${com.mnlrc.phoneui.data.formatMinute(UiSettings.nightEnd)}",
+            color = soft,
+            fontSize = androidx.compose.ui.unit.TextUnit(17f, androidx.compose.ui.unit.TextUnitType.Sp),
+            fontWeight = androidx.compose.ui.text.font.FontWeight.Light,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        )
     }
 }

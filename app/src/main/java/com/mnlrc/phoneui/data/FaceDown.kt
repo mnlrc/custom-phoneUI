@@ -70,8 +70,8 @@ object FaceDownTracker {
             object : BroadcastReceiver() {
                 override fun onReceive(c: Context, intent: Intent) {
                     when (intent.action) {
-                        Intent.ACTION_SCREEN_OFF -> { markScreenOff(); onScreenOff() }
-                        Intent.ACTION_SCREEN_ON -> { markScreenOn(); onScreenOn() }
+                        Intent.ACTION_SCREEN_OFF -> { markScreenOff(); onScreenOff(); DeepNight.syncDnd(c) }
+                        Intent.ACTION_SCREEN_ON -> { markScreenOn(); onScreenOn(); DeepNight.syncDnd(c) }
                     }
                 }
             },
