@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">phone-UI</string>
+    <string name="lock_service_label">phone-UI gestures</string>
+    <string name="lock_service_description">Lets phone-UI lock the screen when you double-tap the home screen, and open notifications when you swipe down. It does not read anything on your screen.</string>
+</resources>

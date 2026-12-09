@@ -1,0 +1,782 @@
+package com.mnlrc.phoneui.ui
+
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.key
+import androidx.compose.ui.text.input.ImeAction
+import com.mnlrc.phoneui.data.BtDevice
+import com.mnlrc.phoneui.data.WeatherController
+import com.mnlrc.phoneui.data.WeatherNow
+import com.mnlrc.phoneui.data.bluetoothPermission
+import com.mnlrc.phoneui.data.hasBluetoothPermission
+import com.mnlrc.phoneui.data.rememberBluetoothBatteries
+import androidx.compose.foundation.layout.imePadding
+import com.mnlrc.phoneui.data.FaceDownTracker
+import com.mnlrc.phoneui.data.MoodStore
+import com.mnlrc.phoneui.data.formatDuration
+import android.content.ComponentName
+import com.mnlrc.phoneui.data.LocalInk
+import com.mnlrc.phoneui.data.LocalNight
+import com.mnlrc.phoneui.data.NightAmber
+import com.mnlrc.phoneui.data.TextColor
+import com.mnlrc.phoneui.data.UnderClock
+import com.mnlrc.phoneui.data.formatMinute
+import androidx.compose.ui.input.pointer.changedToDown
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import com.mnlrc.phoneui.data.BatteryStyle
+import com.mnlrc.phoneui.data.HomeAlign
+import kotlin.math.roundToInt
+import kotlinx.coroutines.channels.Channel
+import androidx.compose.ui.input.pointer.PointerEventPass
+import com.mnlrc.phoneui.data.LocalLowPower
+import com.mnlrc.phoneui.data.PowerMode
+import com.mnlrc.phoneui.data.UiSettings
+import android.content.Context
+import android.graphics.Rect
+import android.text.format.DateFormat
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.mnlrc.phoneui.data.AppEntry
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.abs
+
+/** How far (dp) a vertical swipe must travel on home to count. */
+private const val SWIPE_THRESHOLD_DP = 70f
+
+/** How long home waits without a touch before its weather icon stops moving. */
+private const val IDLE_MS = 8_000L
+
+/** Last touch on home, and a doorbell for the idle loop. */
+private class IdleClock {
+    @Volatile var lastTouch = System.currentTimeMillis()
+    val wake = Channel<Unit>(Channel.CONFLATED)
+
+    fun touch() {
+        lastTouch = System.currentTimeMillis()
+        wake.trySend(Unit)
+    }
+}
+
+/**
+ * Restarts the idle timer when home slides back on screen. Reads the off-screen flag in its own
+ * tiny scope, so a page change doesn't recompose the whole home screen.
+ */
+@Composable
+private fun WakeWhenBackOnScreen(clock: IdleClock) {
+    val offScreen = LocalLowPower.current
+    LaunchedEffect(offScreen) { if (!offScreen) clock.touch() }
+}
+
+@Composable
+fun HomeScreen(
+    apps: List<AppEntry>,
+    favorites: List<ComponentName>,
+    actions: HomeActions,
+    resumes: Int,
+) {
+    val byComponent = remember(apps) { apps.associateBy { it.component } }
+    // At night, only the first few apps stay on home.
+    val night = LocalNight.current
+    val shownApps = if (night) minOf(UiSettings.nightApps, UiSettings.maxApps) else UiSettings.maxApps
+    val entries = favorites.mapNotNull { byComponent[it] }.take(shownApps)
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val thresholdPx = with(density) { SWIPE_THRESHOLD_DP.dp.toPx() }
+
+    val context = LocalContext.current
+    var showSettings by remember { mutableStateOf(false) }
+    // Set when a touch starts on a home app, so holding an app (to drag it) doesn't also open settings.
+    val touchOnApp = remember { booleanArrayOf(false) }
+    var showWeather by remember { mutableStateOf(false) }
+    var showDashboard by remember { mutableStateOf(false) }
+    var showSwipePicker by remember { mutableStateOf(false) }
+    var showJournal by remember { mutableStateOf(false) }
+
+    // A coarse clock for the daily things (rechecked every minute and on every return to home).
+    var now by remember { mutableStateOf(LocalDateTime.now()) }
+    LaunchedEffect(resumes) {
+        while (true) {
+            now = LocalDateTime.now()
+            delay((60 - now.second) * 1000L + 100)
+        }
+    }
+    val today = now.toLocalDate()
+
+    // Idle pause: after IDLE_MS without a touch, home's weather icon freezes in place, so an
+    // untouched home screen draws nothing. Any touch, or coming back to home, wakes it.
+    // The touch time is a plain field (not Compose state), so touches never recompose home; the
+    // loop below only flips `idle` when it actually changes.
+    val idleClock = remember { IdleClock() }
+    var idle by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            val wait = idleClock.lastTouch + IDLE_MS - System.currentTimeMillis()
+            if (wait > 0) {
+                if (idle) idle = false
+                delay(wait)
+            } else {
+                if (!idle) idle = true
+                idleClock.wake.receive()
+            }
+        }
+    }
+    LaunchedEffect(resumes) { idleClock.touch() }
+    WakeWhenBackOnScreen(idleClock)
+
+    // Face-down time today (updated when a session ends).
+    val faceDownToday = remember(FaceDownTracker.version, today, resumes) { FaceDownTracker.totalOn(today) }
+    val screenOffToday = remember(FaceDownTracker.version, now, resumes) { FaceDownTracker.screenOffOn(today) }
+
+    // Today's mood question: shown from the evening until answered or skipped.
+    val moods = remember { MoodStore.get(context) }
+    var answerEarly by remember { mutableStateOf(false) }
+    LaunchedEffect(today) { answerEarly = false }
+    val askMood = remember(moods.version, now.hour, today, answerEarly, UiSettings.moodEnabled) {
+        moods.entry(today) == null && (answerEarly || (UiSettings.moodEnabled && moods.shouldAsk(today, now.hour)))
+    }
+    var writing by remember { mutableStateOf(false) }
+    LaunchedEffect(askMood) { if (!askMood) writing = false }
+
+    // Weather: refreshed whenever home comes back (at most every 30 min).
+    val weather = remember { WeatherController(context.applicationContext) }
+    LaunchedEffect(resumes) { weather.refresh() }
+
+    // Bluetooth device batteries, once the user has allowed "Nearby devices".
+    var btAllowed by remember { mutableStateOf(hasBluetoothPermission(context)) }
+    LaunchedEffect(resumes) { btAllowed = hasBluetoothPermission(context) }
+    val btDevices = rememberBluetoothBatteries(btAllowed, resumes)
+    val btRequest = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        btAllowed = granted
+        if (!granted) openAppSettings(context)
+    }
+    // var showLockSetup by remember { mutableStateOf(false) }  // GESTURES-OFF
+
+    // Rubber-band feedback while swiping up/down on the home screen.
+    val pull = remember { Animatable(0f) }
+    LaunchedEffect(resumes) { pull.snapTo(0f) }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+                // Watches every touch on home (without taking it) to reset the idle pause.
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        idleClock.touch()
+                        // A new touch: forget whether the previous one started on an app.
+                        if (event.changes.any { it.changedToDown() }) touchOnApp[0] = false
+                    }
+                }
+            }
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    // GESTURES-OFF: double-tap to lock
+                    // onDoubleTap = {
+                    //     if (actions.canLock()) actions.lockScreen() else showLockSetup = true
+                    // },
+                    onLongPress = { if (!touchOnApp[0]) showSettings = true },
+                )
+            }
+            .pointerInput(Unit) {
+                var total = 0f
+                detectVerticalDragGestures(
+                    onDragStart = { total = 0f },
+                    onVerticalDrag = { change, dy ->
+                        change.consume()
+                        total += dy
+                        scope.launch { pull.snapTo(total) }
+                    },
+                    onDragEnd = {
+                        when {
+                            total < -thresholdPx -> actions.openBrowser()
+                            total > thresholdPx -> actions.openNotifications()
+                        }
+                        scope.launch { pull.animateTo(0f, spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessLow)) }
+                    },
+                    onDragCancel = {
+                        scope.launch { pull.animateTo(0f, spring(dampingRatio = 0.6f)) }
+                    },
+                )
+            }
+            .graphicsLayer {
+                // Follows the finger at a quarter of the distance, and fades a little.
+                val p = pull.value
+                translationY = p * 0.25f
+                alpha = 1f - (abs(p) / (thresholdPx * 6f)).coerceIn(0f, 0.35f)
+            }
+            .systemBarsPadding(),
+    ) {
+        Column(Modifier.fillMaxSize().imePadding()) {
+            Clock(
+                onTimeClick = actions::openClock,
+                onDateClick = actions::openCalendarApp,
+                under = {
+                    UnderClockLine(
+                        mode = UiSettings.underClock,
+                        tick = now to resumes,
+                        onAlarmClick = actions::openClock,
+                        onEventClick = actions::openEvent,
+                    )
+                },
+                info = {
+                    InfoLine(
+                        weather = weather.now,
+                        devices = btDevices,
+                        faceDownToday = faceDownToday,
+                        weatherMoving = !idle,
+                        screenOffToday = screenOffToday,
+                        onWeatherClick = {
+                            val samsungWeather = context.packageManager.getLaunchIntentForPackage("com.sec.android.daemonapp")
+                            if (samsungWeather != null) context.startActivity(samsungWeather) else showWeather = true
+                        },
+                        onWeatherLongClick = { showWeather = true },
+                        onFaceDownClick = { showDashboard = true },
+                    )
+                },
+                modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 48.dp),
+            )
+
+            // The middle of the screen: today's question, when it's time.
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                FadeVisibility(askMood) {
+                    MoodCard(store = moods, day = today, onWriting = { writing = it })
+                }
+            }
+
+            // Home apps step aside while you write (the keyboard would cover them anyway).
+            AnimatedVisibility(!writing, enter = fadeIn(), exit = fadeOut()) {
+                // Scrolls only when the apps don't fit (large text): otherwise vertical swipes
+                // here stay home gestures (browser / notifications).
+                val favScroll = rememberScrollState()
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 132.dp)
+                        .verticalScroll(favScroll, enabled = favScroll.maxValue > 0)
+                        .padding(end = 36.dp, start = 36.dp),
+                ) {
+                    if (entries.isEmpty()) {
+                        Text(
+                            "Swipe left and long-press an app\nto add it here",
+                            color = Color(0xFF555555),
+                            fontSize = 14.sp,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                            modifier = Modifier.align(Alignment.BottomEnd),
+                        )
+                    } else {
+                        FavoritesColumn(
+                            entries = entries,
+                            resumes = resumes,
+                            onLaunch = actions::launch,
+                            onMove = actions::moveFavorite,
+                            onRemove = actions::removeFavorite,
+                            onTouchStart = { touchOnApp[0] = true },
+                            modifier = Modifier.align(Alignment.BottomEnd),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showSettings) {
+        val weatherLabel = when (weather.mode) {
+            "city" -> weather.cityName ?: "City"
+            "location" -> "My location"
+            else -> "Off"
+        }
+        val lowNow = LocalLowPower.current
+        SettingsSheet(
+            sections = listOf(
+                SettingSection(
+                    "Look",
+                    listOf(
+                        SettingSlider(
+                            "Text size",
+                            UiSettings.textScale,
+                            UiSettings.TEXT_RANGE,
+                            display = { "${(it * 100).roundToInt()}%" },
+                            onChange = { UiSettings.changeTextScale(it, save = false) },
+                            onDone = { UiSettings.changeTextScale(UiSettings.textScale, save = true) },
+                        ),
+                        SettingSlider(
+                            "Clock size",
+                            UiSettings.clockScale,
+                            UiSettings.CLOCK_RANGE,
+                            display = { "${(it * 100).roundToInt()}%" },
+                            onChange = { UiSettings.changeClockScale(it, save = false) },
+                            onDone = { UiSettings.changeClockScale(UiSettings.clockScale, save = true) },
+                        ),
+                        SettingChoice(
+                            "Text color",
+                            TextColor.entries.map { it.label },
+                            UiSettings.textColor.ordinal,
+                        ) { UiSettings.chooseTextColor(TextColor.entries[it]) },
+                        SettingChoice(
+                            "Battery",
+                            BatteryStyle.entries.map { it.label },
+                            UiSettings.batteryStyle.ordinal,
+                        ) { UiSettings.chooseBatteryStyle(BatteryStyle.entries[it]) },
+                        SettingChoice(
+                            "Under the clock",
+                            UnderClock.entries.map { it.label },
+                            UiSettings.underClock.ordinal,
+                        ) { UiSettings.chooseUnderClock(UnderClock.entries[it]) },
+                    ),
+                ),
+                SettingSection(
+                    "Home apps",
+                    listOf(
+                        SettingChoice(
+                            "Position",
+                            HomeAlign.entries.map { it.label },
+                            UiSettings.homeAlign.ordinal,
+                        ) { UiSettings.chooseHomeAlign(HomeAlign.entries[it]) },
+                        SettingStepper(
+                            "How many",
+                            "${UiSettings.maxApps}",
+                            onMinus = { UiSettings.chooseMaxApps(UiSettings.maxApps - 1) },
+                            onPlus = { UiSettings.chooseMaxApps(UiSettings.maxApps + 1) },
+                        ),
+                        SettingItem(
+                            "Swipe up opens",
+                            UiSettings.swipeUpApp?.let { c -> apps.firstOrNull { it.component.flattenToString() == c }?.label } ?: "Default browser",
+                            "",
+                        ) { showSwipePicker = true },
+                    ),
+                ),
+                SettingSection(
+                    "Night",
+                    listOf(
+                        SettingChoice(
+                            "Night mode" + if (night) " · now" else "",
+                            listOf("On", "Off"),
+                            if (UiSettings.nightEnabled) 0 else 1,
+                        ) { UiSettings.chooseNightEnabled(it == 0) },
+                        SettingStepper(
+                            "From",
+                            formatMinute(UiSettings.nightStart),
+                            onMinus = { UiSettings.chooseNightStart(UiSettings.nightStart - 30) },
+                            onPlus = { UiSettings.chooseNightStart(UiSettings.nightStart + 30) },
+                        ),
+                        SettingStepper(
+                            "Until",
+                            formatMinute(UiSettings.nightEnd),
+                            onMinus = { UiSettings.chooseNightEnd(UiSettings.nightEnd - 30) },
+                            onPlus = { UiSettings.chooseNightEnd(UiSettings.nightEnd + 30) },
+                        ),
+                        SettingStepper(
+                            "Apps at night",
+                            "${UiSettings.nightApps}",
+                            onMinus = { UiSettings.chooseNightApps(UiSettings.nightApps - 1) },
+                            onPlus = { UiSettings.chooseNightApps(UiSettings.nightApps + 1) },
+                        ),
+                    ),
+                ),
+                SettingSection(
+                    "Home",
+                    listOf(
+                        SettingItem("Back up setup", null, "Save your home apps to a file") { actions.backupSetup() },
+                        SettingItem("Restore setup", null, "Load a backup file") { actions.restoreSetup() },
+                    ),
+                ),
+                SettingSection(
+                    "Under the date",
+                    listOf(
+                        SettingItem("Weather", weatherLabel, "") { showWeather = true },
+                        SettingItem("Bluetooth battery", if (btAllowed) "On" else "Off", "") {
+                            if (btAllowed) openAppSettings(context) else bluetoothPermission?.let(btRequest::launch)
+                        },
+                    ),
+                ),
+                SettingSection(
+                    "Daily",
+                    listOf(
+                        SettingChoice(
+                            "Evening question",
+                            listOf("On", "Off"),
+                            if (UiSettings.moodEnabled) 0 else 1,
+                        ) { UiSettings.chooseMoodEnabled(it == 0) },
+                        SettingItem("Mood journal", null, "Your answers to the daily question") { showJournal = true },
+                        SettingItem("Your days", null, "Screen time, unlocks, face down, mood") { showDashboard = true },
+                    ),
+                ),
+                SettingSection(
+                    "Power",
+                    listOf(
+                        SettingChoice(
+                            "Low power" + if (lowNow) " · active" else "",
+                            listOf("Off", "With saver", "Always"),
+                            UiSettings.powerMode.ordinal,
+                        ) { UiSettings.choosePowerMode(PowerMode.entries[it]) },
+                    ),
+                ),
+            ),
+            onDismiss = { showSettings = false },
+        )
+    }
+
+    if (showWeather) {
+        WeatherDialog(weather, onDismiss = { showWeather = false })
+    }
+    if (showDashboard) {
+        DashboardSheet(onDismiss = { showDashboard = false })
+    }
+    if (showSwipePicker) {
+        AppPickerSheet(
+            title = "Swipe up opens",
+            apps = apps,
+            selected = UiSettings.swipeUpApp,
+            defaultLabel = "Default browser",
+            onPick = { UiSettings.chooseSwipeUpApp(it) },
+            onDismiss = { showSwipePicker = false },
+        )
+    }
+    if (showJournal) {
+        MoodJournalDialog(
+            store = moods,
+            today = today,
+            onAnswerNow = { showJournal = false; answerEarly = true; moods.unskip(today) },
+            onDismiss = { showJournal = false },
+        )
+    }
+
+    // GESTURES-OFF
+    // if (showLockSetup) {
+        // AlertDialog(
+            // onDismissRequest = { showLockSetup = false },
+            // title = { Text("Double-tap to lock") },
+            // text = {
+                // Text(
+                    // "To lock the phone with a double-tap, turn on \"phone-UI gestures\" in " +
+                        // "Accessibility → Installed apps.\n\n" +
+                        // "If Android says the setting is restricted: open App info for phone-UI, " +
+                        // "tap ⋮ → Allow restricted settings, then try again.",
+                // )
+            // },
+            // confirmButton = {
+                // TextButton(onClick = { showLockSetup = false; actions.openGestureSettings() }) { Text("Open settings") }
+            // },
+            // dismissButton = { TextButton(onClick = { showLockSetup = false }) { Text("Not now") } },
+        // )
+    // }
+}
+
+@Composable
+private fun Clock(
+    onTimeClick: (Rect?) -> Unit,
+    onDateClick: (Rect?) -> Unit,
+    under: @Composable () -> Unit,
+    info: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    var now by remember { mutableStateOf(LocalDateTime.now()) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            now = LocalDateTime.now()
+            // Wake up right after the next minute boundary.
+            delay((60 - now.second) * 1000L - now.nano / 1_000_000 + 50)
+        }
+    }
+
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        val clockScale = UiSettings.clockScale
+        val battery = rememberBatteryState()
+        val time = @Composable {
+            PressableText(
+                text = now.format(timeFormatter(context)),
+                fontSize = 68f * clockScale,
+                weight = FontWeight.Thin,
+                color = LocalInk.current,
+                onClick = onTimeClick,
+            )
+        }
+        // Amber at night, white otherwise.
+        val tint = if (LocalNight.current) NightAmber else Color.White
+        when (UiSettings.batteryStyle) {
+            BatteryStyle.RING -> {
+                BatteryRing(battery = battery, modifier = Modifier.size(232.dp * clockScale), tint = tint) { time() }
+                Spacer(Modifier.height(14.dp))
+            }
+            BatteryStyle.LINE -> {
+                Spacer(Modifier.height(24.dp * clockScale))
+                time()
+                BatteryLine(battery, Modifier.width(150.dp * clockScale).height(18.dp), tint = tint)
+                Spacer(Modifier.height(10.dp))
+            }
+            BatteryStyle.OFF -> {
+                Spacer(Modifier.height(24.dp * clockScale))
+                time()
+                Spacer(Modifier.height(14.dp))
+            }
+        }
+        PressableText(
+            text = now.format(DateTimeFormatter.ofPattern("EEEE d MMMM", Locale.getDefault())),
+            fontSize = 17f,
+            weight = FontWeight.Normal,
+            color = Color(0xFFAAAAAA),
+            onClick = onDateClick,
+        )
+        under()
+        Spacer(Modifier.height(10.dp))
+        info()
+    }
+}
+
+/** Fades content in and out (usable inside any layout scope). */
+@Composable
+private fun FadeVisibility(visible: Boolean, content: @Composable () -> Unit) {
+    AnimatedVisibility(visible, enter = fadeIn(tween(600)), exit = fadeOut(tween(400))) { content() }
+}
+
+/** One quiet line under the date: weather, then each connected device's battery. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun InfoLine(
+    weather: WeatherNow?,
+    devices: List<BtDevice>,
+    faceDownToday: Long,
+    weatherMoving: Boolean,
+    screenOffToday: Long,
+    onWeatherClick: () -> Unit,
+    onWeatherLongClick: () -> Unit,
+    onFaceDownClick: () -> Unit,
+) {
+    val gray = Color(0xFFAAAAAA)
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.height(26.dp).animateContentSize(),
+    ) {
+        AnimatedVisibility(weather != null, enter = fadeIn(tween(500)), exit = fadeOut()) {
+            if (weather != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.combinedClickable(
+                        interactionSource = null,
+                        indication = null,
+                        onClick = onWeatherClick,
+                        onLongClick = onWeatherLongClick,
+                    ),
+                ) {
+                    WeatherIcon(weather.sky, weather.isDay, size = 24.dp, color = Color.White, moving = weatherMoving)
+                    Spacer(Modifier.width(7.dp))
+                    Text("${weather.temperature}°", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Light)
+                }
+            }
+        }
+        devices.forEach { d ->
+            key(d.address) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    DeviceGlyph(d.kind, size = 16.dp, color = gray)
+                    Spacer(Modifier.width(5.dp))
+                    Text("${d.level}%", color = gray, fontSize = 15.sp)
+                }
+            }
+        }
+        // Screen-off time today (face-down time next to it once there is any); tap for details.
+        if (screenOffToday >= 60_000L) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.clickable(interactionSource = null, indication = null, onClick = onFaceDownClick),
+            ) {
+                ScreenOffGlyph(size = 16.dp, color = gray)
+                Spacer(Modifier.width(5.dp))
+                Text(formatDuration(screenOffToday), color = gray, fontSize = 15.sp)
+            }
+        }
+        if (faceDownToday >= 60_000L) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.clickable(interactionSource = null, indication = null, onClick = onFaceDownClick),
+            ) {
+                FaceDownGlyph(size = 16.dp, color = gray)
+                Spacer(Modifier.width(5.dp))
+                Text(formatDuration(faceDownToday), color = gray, fontSize = 15.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun WeatherDialog(weather: WeatherController, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var city by remember { mutableStateOf(weather.cityName.orEmpty()) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    val locationRequest = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            scope.launch {
+                busy = true
+                weather.useLocation()
+                busy = false
+                if (weather.now == null) error = "Couldn't get your location. Is location turned on?" else onDismiss()
+            }
+        } else {
+            error = "Location not allowed. You can type a city instead."
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Weather") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Temperatures come from Open-Meteo. Your city (or your approximate location, rounded to about 1 km) is sent to it to get the forecast.",
+                    fontSize = 13.sp,
+                    color = Color(0xFF999999),
+                )
+                OutlinedTextField(
+                    value = city,
+                    onValueChange = { city = it; error = null },
+                    singleLine = true,
+                    placeholder = { Text("City") },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = {
+                        if (city.isNotBlank()) scope.launch {
+                            busy = true
+                            val ok = weather.useCity(city)
+                            busy = false
+                            if (ok) onDismiss() else error = "City not found"
+                        }
+                    }),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                TextButton(
+                    enabled = !busy && city.isNotBlank(),
+                    onClick = {
+                        scope.launch {
+                            busy = true
+                            val ok = weather.useCity(city)
+                            busy = false
+                            if (ok) onDismiss() else error = "City not found"
+                        }
+                    },
+                ) { Text("Use this city") }
+                TextButton(enabled = !busy, onClick = { locationRequest.launch(Manifest.permission.ACCESS_COARSE_LOCATION) }) {
+                    Text("Use my approximate location")
+                }
+                if (weather.mode != "off") {
+                    TextButton(enabled = !busy, onClick = { weather.turnOff(); onDismiss() }) { Text("Turn weather off") }
+                }
+                error?.let { Text(it, color = Color(0xFFFF8A80), fontSize = 13.sp) }
+                if (busy) Text("Loading…", fontSize = 13.sp, color = Color(0xFF999999))
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+    )
+}
+
+private fun openAppSettings(context: android.content.Context) {
+    context.startActivity(
+        android.content.Intent(
+            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            android.net.Uri.fromParts("package", context.packageName, null),
+        ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+    )
+}
+
+/** Text that sinks slightly under the finger and reports where it is, for the opening animation. */
+@Composable
+private fun PressableText(
+    text: String,
+    fontSize: Float,
+    weight: FontWeight,
+    color: Color,
+    onClick: (Rect?) -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        if (pressed) 0.95f else 1f,
+        spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMediumLow),
+        label = "pressScale",
+    )
+    var coords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    Text(
+        text = text,
+        color = color,
+        fontSize = fontSize.sp,
+        fontWeight = weight,
+        modifier = Modifier
+            .onGloballyPositioned { coords = it }
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                alpha = if (pressed) 0.75f else 1f
+            }
+            .clickable(interactionSource = interaction, indication = null) {
+                onClick(coords?.takeIf { it.isAttached }?.boundsInWindow()?.toRect())
+            },
+    )
+}
+
+internal fun androidx.compose.ui.geometry.Rect.toRect() =
+    Rect(left.toInt(), top.toInt(), right.toInt(), bottom.toInt())
+
+private fun timeFormatter(context: Context): DateTimeFormatter =
+    DateTimeFormatter.ofPattern(if (DateFormat.is24HourFormat(context)) "HH:mm" else "h:mm", Locale.getDefault())
