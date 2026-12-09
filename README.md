@@ -129,3 +129,7 @@ adb install -r app/build/outputs/apk/release/app-release.apk
 - Swipe left to reach the app list, then long-press an app to add it to home.
 - Long-press empty space on home to open the settings.
 - Allow calendar access, and location if you want the weather (or set a city in the weather setting), when prompted.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
