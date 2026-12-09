@@ -11,8 +11,8 @@ android {
         applicationId = "com.mnlrc.phoneui"
         minSdk = 26
         targetSdk = 36
-        versionCode = 8
-        versionName = "8"
+        versionCode = 9
+        versionName = "9"
     }
 
     buildTypes {

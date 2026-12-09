@@ -104,7 +104,8 @@ fun UnderClockLine(
     }
 
     val text: String? = when (mode) {
-        UnderClock.ALARM -> alarmAt?.let { "Alarm  ${whenLabel(it)}" }
+        // Say so when there's no alarm, instead of leaving the line empty (tap still opens the clock).
+        UnderClock.ALARM -> alarmAt?.let { "Alarm  ${whenLabel(it)}" } ?: "No alarm"
         UnderClock.EVENT -> nextEvent?.let { "${whenLabel(it.begin, it.allDay)}  ·  ${it.title.ifBlank { "Event" }}" }
         UnderClock.NONE -> null
     }
