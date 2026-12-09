@@ -143,6 +143,8 @@ fun HomeScreen(
 
     val context = LocalContext.current
     var showSettings by remember { mutableStateOf(false) }
+    // Kept here (not in the sheet) so the settings reopen scrolled where they were left.
+    val settingsScroll = rememberScrollState()
     // Set when a touch starts on a home app, so holding an app (to drag it) doesn't also open settings.
     val touchOnApp = remember { booleanArrayOf(false) }
     var showWeather by remember { mutableStateOf(false) }
@@ -346,6 +348,7 @@ fun HomeScreen(
         }
         val lowNow = LocalLowPower.current
         SettingsSheet(
+            scroll = settingsScroll,
             sections = listOf(
                 SettingSection(
                     "Look",

@@ -56,6 +56,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
@@ -138,7 +139,12 @@ class SheetScope(
  * from the top. Used by the settings and the "Your days" dashboard.
  */
 @Composable
-fun FullSheet(onDismiss: () -> Unit, content: @Composable (SheetScope) -> Unit) {
+fun FullSheet(
+    onDismiss: () -> Unit,
+    /** Pass a state kept by the caller to reopen the page where it was left. */
+    scroll: ScrollState? = null,
+    content: @Composable (SheetScope) -> Unit,
+) {
     val low = LocalLowPower.current
     val scope = rememberCoroutineScope()
     val progress = remember { Animatable(0f) }
@@ -173,7 +179,7 @@ fun FullSheet(onDismiss: () -> Unit, content: @Composable (SheetScope) -> Unit) 
 
         // The page scrolls; once it is at the top, pulling further down drags the whole sheet
         // (and closes it past the threshold). Scrolling back up first takes back the pull.
-        val scroll = rememberScrollState()
+        val scroll = scroll ?: rememberScrollState()
         val pullToClose = remember {
             object : NestedScrollConnection {
                 override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
@@ -229,13 +235,13 @@ fun FullSheet(onDismiss: () -> Unit, content: @Composable (SheetScope) -> Unit) 
  * cascade in. Scrolls when it doesn't fit; pull down from the top (or press back) to close.
  */
 @Composable
-fun SettingsSheet(sections: List<SettingSection>, onDismiss: () -> Unit) {
+fun SettingsSheet(sections: List<SettingSection>, onDismiss: () -> Unit, scroll: ScrollState? = null) {
     val context = LocalContext.current
     val version = remember {
         runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull()
     }
     val ink = LocalInk.current
-    FullSheet(onDismiss) { sheet ->
+    FullSheet(onDismiss, scroll) { sheet ->
         val count = sections.sumOf { it.items.size + 1 }
         Spacer(Modifier.height(64.dp))
         Staggered(sheet.progress, 0, count + 1, sheet.rise) {
