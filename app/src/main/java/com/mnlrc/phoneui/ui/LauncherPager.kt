@@ -134,7 +134,10 @@ fun LauncherPager(
             modifier = Modifier.fillMaxSize().background(Color.Black),
         ) { page ->
             when (page) {
-                PAGE_APPS -> if (listLocked) LockedList() else AppListScreen(
+                // Pages off screen are "low power" too: their shimmer and animations rest.
+                PAGE_APPS -> if (listLocked) LockedList() else CompositionLocalProvider(
+                    LocalLowPower provides (LocalLowPower.current || pager.currentPage != PAGE_APPS),
+                ) { AppListScreen(
                     apps = apps,
                     favorites = favorites,
                     query = query,
@@ -149,7 +152,7 @@ fun LauncherPager(
                         clearQueryOnReturn = true
                     },
                     onToggleFavorite = onToggleFavorite,
-                )
+                ) }
                 // Home's living details (weather icon, charging comet) pause while home is off
                 // screen, so the app list and calendar don't keep drawing them in the background.
                 PAGE_HOME -> CompositionLocalProvider(
@@ -160,14 +163,19 @@ fun LauncherPager(
                         favorites = favorites,
                         actions = homeActions,
                         resumes = resumes,
+                        homeRequests = homeRequests,
                     )
                 }
                 // The old hosted-widget page (CalendarScreen) is kept in the code; swap it back in here if wanted.
-                PAGE_CALENDAR -> CustomCalendarScreen(
-                    resumes = resumes,
-                    onOpenEvent = homeActions::openEvent,
-                    onNewEvent = homeActions::newEvent,
-                )
+                PAGE_CALENDAR -> CompositionLocalProvider(
+                    LocalLowPower provides (LocalLowPower.current || pager.currentPage != PAGE_CALENDAR),
+                ) {
+                    CustomCalendarScreen(
+                        resumes = resumes,
+                        onOpenEvent = homeActions::openEvent,
+                        onNewEvent = homeActions::newEvent,
+                    )
+                }
             }
         }
     }

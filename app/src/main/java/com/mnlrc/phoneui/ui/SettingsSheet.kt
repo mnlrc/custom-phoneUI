@@ -1,5 +1,12 @@
 package com.mnlrc.phoneui.ui
 
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.AnimatedVisibility
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -98,6 +105,8 @@ data class SettingSlider(
     val display: (Float) -> String,
     val onChange: (Float) -> Unit,
     val onDone: () -> Unit,
+    /** Hidden sliders fold away (they belong to a setting that's off). */
+    val visible: Boolean = true,
 ) : SettingRow
 
 /** A few options side by side; the chosen one is lit. */
@@ -232,58 +241,101 @@ fun FullSheet(
 
 /**
  * The launcher's settings, in the home screen's style: black, thin type, centered rows that
- * cascade in. Scrolls when it doesn't fit; pull down from the top (or press back) to close.
+ * cascade in. The first page lists the sections; each section opens on its own page ([page] is
+ * its index, -1 for the list). Pull down from the top to close; back returns to the list first.
  */
 @Composable
-fun SettingsSheet(sections: List<SettingSection>, onDismiss: () -> Unit, scroll: ScrollState? = null) {
+fun SettingsSheet(
+    sections: List<SettingSection>,
+    page: Int,
+    onPage: (Int) -> Unit,
+    onDismiss: () -> Unit,
+    scroll: ScrollState,
+) {
     val context = LocalContext.current
     val version = remember {
         runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull()
     }
     val ink = LocalInk.current
+    val low = LocalLowPower.current
+    val scope = rememberCoroutineScope()
+    fun go(to: Int) {
+        scope.launch { scroll.scrollTo(0) }
+        onPage(to)
+    }
     FullSheet(onDismiss, scroll) { sheet ->
-        val count = sections.sumOf { it.items.size + 1 }
-        Spacer(Modifier.height(64.dp))
-        Staggered(sheet.progress, 0, count + 1, sheet.rise) {
-            Text("Settings", color = ink, fontSize = ts(46f), fontWeight = FontWeight.Thin)
-        }
-        Staggered(sheet.progress, 0, count + 1, sheet.rise) {
-            Text("pull down to close", color = SheetFaint, fontSize = ts(12f))
-        }
-
-        var i = 1
-        sections.forEach { section ->
-            val headerIndex = i++
-            Spacer(Modifier.height(30.dp))
-            Staggered(sheet.progress, headerIndex, count + 1, sheet.rise) {
-                Text(
-                    section.name.uppercase(),
-                    color = SheetFaint,
-                    fontSize = ts(11f),
-                    letterSpacing = 2.4.sp,
-                    modifier = Modifier.padding(bottom = 4.dp),
-                )
-            }
-            section.items.forEach { item ->
-                val idx = i++
-                Staggered(sheet.progress, idx, count + 1, sheet.rise) {
-                    when (item) {
-                        is SettingItem -> SheetRow(item, onClick = { if (item.closes) sheet.close(item.onClick) else item.onClick() })
-                        is SettingSlider -> SheetSlider(item)
-                        is SettingChoice -> SheetChoice(item)
-                        is SettingStepper -> SheetStepper(item)
+        BackHandler(enabled = page >= 0) { go(-1) }
+        val current = page.takeIf { it in sections.indices }
+        AnimatedContent(
+            targetState = current,
+            transitionSpec = {
+                val forward = (targetState ?: -1) > (initialState ?: -1)
+                if (low) fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                else (slideInHorizontally(tween(320, easing = FastOutSlowInEasing)) { w -> if (forward) w / 3 else -w / 3 } + fadeIn(tween(260))) togetherWith
+                    (slideOutHorizontally(tween(260, easing = FastOutSlowInEasing)) { w -> if (forward) -w / 3 else w / 3 } + fadeOut(tween(180)))
+            },
+            contentAlignment = Alignment.TopCenter,
+            label = "settingsPage",
+        ) { shown ->
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                if (shown == null) {
+                    // The list of sections.
+                    val count = sections.size + 2
+                    Spacer(Modifier.height(64.dp))
+                    Staggered(sheet.progress, 0, count, sheet.rise) {
+                        Text("Settings", color = ink, fontSize = ts(46f), fontWeight = FontWeight.Thin)
                     }
+                    Staggered(sheet.progress, 0, count, sheet.rise) {
+                        Text("pull down to close", color = SheetFaint, fontSize = ts(12f))
+                    }
+                    Spacer(Modifier.height(30.dp))
+                    sections.forEachIndexed { i, section ->
+                        Staggered(sheet.progress, i + 1, count, sheet.rise) {
+                            SheetRow(SettingItem(section.name, null, "", closes = false) {}, onClick = { go(i) })
+                        }
+                    }
+                    Spacer(Modifier.height(48.dp))
+                    Text(
+                        "phone-UI" + (version?.let { " $it" } ?: ""),
+                        color = Color(0xFF333333),
+                        fontSize = ts(11f),
+                        modifier = Modifier.padding(bottom = 20.dp),
+                    )
+                } else {
+                    val section = sections[shown]
+                    val count = section.items.size + 2
+                    Spacer(Modifier.height(48.dp))
+                    Text(
+                        "‹ Settings",
+                        color = SheetSoft,
+                        fontSize = ts(15f),
+                        modifier = Modifier
+                            .clickable(interactionSource = null, indication = null) { go(-1) }
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                    Staggered(sheet.progress, 0, count, sheet.rise) {
+                        Text(section.name, color = ink, fontSize = ts(40f), fontWeight = FontWeight.Thin, textAlign = TextAlign.Center)
+                    }
+                    Spacer(Modifier.height(24.dp))
+                    section.items.forEachIndexed { i, item ->
+                        Staggered(sheet.progress, i + 1, count, sheet.rise) {
+                            when (item) {
+                                is SettingItem -> SheetRow(item, onClick = { if (item.closes) sheet.close(item.onClick) else item.onClick() })
+                                // Sliders drop down under their setting when it's on, and fold away when it's off.
+                                is SettingSlider -> AnimatedVisibility(
+                                    visible = item.visible,
+                                    enter = if (low) fadeIn(tween(0)) else expandVertically(tween(320, easing = FastOutSlowInEasing)) + fadeIn(tween(320)),
+                                    exit = if (low) fadeOut(tween(0)) else shrinkVertically(tween(260, easing = FastOutSlowInEasing)) + fadeOut(tween(180)),
+                                ) { SheetSlider(item) }
+                                is SettingChoice -> SheetChoice(item)
+                                is SettingStepper -> SheetStepper(item)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(64.dp))
                 }
             }
         }
-
-        Spacer(Modifier.height(48.dp))
-        Text(
-            "phone-UI" + (version?.let { " $it" } ?: ""),
-            color = Color(0xFF333333),
-            fontSize = ts(11f),
-            modifier = Modifier.padding(bottom = 20.dp),
-        )
     }
 }
 
@@ -439,6 +491,7 @@ private fun ThinSlider(
     }
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun SheetChoice(row: SettingChoice) {
     val haptics = LocalHapticFeedback.current
@@ -449,7 +502,9 @@ private fun SheetChoice(row: SettingChoice) {
     ) {
         Text(row.title, color = LocalInk.current, fontSize = ts(25f), fontWeight = FontWeight.Light)
         Spacer(Modifier.height(4.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(if (row.options.size > 4) 10.dp else 18.dp, Alignment.CenterHorizontally),
+        ) {
             row.options.forEachIndexed { i, label ->
                 val on = i == row.selected
                 val color by animateColorAsState(if (on) Color.White else SheetFaint, if (low) tween(0) else tween(220), label = "choiceColor")

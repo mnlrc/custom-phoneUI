@@ -1,10 +1,5 @@
 package com.mnlrc.phoneui.ui
 
-import android.content.Context
-import android.hardware.Sensor
-import android.hardware.SensorEvent
-import android.hardware.SensorEventListener
-import android.hardware.SensorManager
 import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -15,7 +10,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.FloatState
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.MutableIntState
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -36,7 +30,6 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.mnlrc.phoneui.data.Fx
 import com.mnlrc.phoneui.data.UiSettings
@@ -47,7 +40,6 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
-import kotlin.math.sqrt
 
 /*
  * Home's motion effects (Settings → Motion). The constant ones share one slow clock that ticks at
@@ -84,7 +76,7 @@ class Ripples(private val scope: CoroutineScope) {
         val r = Ripple(at)
         list.add(r)
         scope.launch {
-            r.progress.animateTo(1f, tween(750, easing = FastOutSlowInEasing))
+            r.progress.animateTo(1f, tween(1100, easing = LinearEasing))
             list.remove(r)
         }
     }
@@ -114,7 +106,7 @@ fun AmbientBackground(
     modifier: Modifier = Modifier,
 ) {
     val sky = UiSettings.fxOn(Fx.SKY)
-    val glow = UiSettings.fxOn(Fx.GLOW) && !night
+    val glow = UiSettings.fxOn(Fx.GLOW) && !night && UiSettings.glowLevel > 0f
     val aurora = UiSettings.fxOn(Fx.AURORA) && night
     val constellation = UiSettings.fxOn(Fx.CONSTELLATION)
     val ripplesOn = UiSettings.fxOn(Fx.RIPPLES)
@@ -133,12 +125,14 @@ fun AmbientBackground(
 
     Canvas(modifier) {
         if (sky) {
-            drawRect(Brush.verticalGradient(0f to skyTop.copy(alpha = 0.75f), 0.75f to Color.Transparent))
+            val level = UiSettings.skyLevel
+            if (level > 0f) drawRect(Brush.verticalGradient(0f to skyTop.copy(alpha = level), 0.8f to Color.Transparent))
         }
         if (glow) {
             glowCenter()?.let { c ->
                 val r = 230.dp.toPx()
-                val a = glowColor.alpha * (0.85f + 0.15f * breath())
+                // 50% on the slider is the original strength; 100% is twice as strong.
+                val a = (glowColor.alpha * UiSettings.glowLevel * 2f * (0.85f + 0.15f * breath())).coerceAtMost(1f)
                 drawCircle(
                     Brush.radialGradient(listOf(glowColor.copy(alpha = a), Color.Transparent), center = c, radius = r),
                     radius = r,
@@ -146,7 +140,7 @@ fun AmbientBackground(
                 )
             }
         }
-        if (aurora) drawAurora(time(), ink)
+        if (aurora) drawAurora(time(), ink, glowCenter()?.y)
         if (constellation && starPoints.isNotEmpty()) {
             val t = time()
             starPoints.forEachIndexed { i, (x, y, seed) ->
@@ -157,23 +151,45 @@ fun AmbientBackground(
             }
         }
         if (ripplesOn) {
-            ripples.list.forEach { r ->
-                val p = r.progress.value
-                drawCircle(
-                    ink.copy(alpha = (1f - p) * 0.35f),
-                    radius = 8.dp.toPx() + p * 64.dp.toPx(),
-                    center = r.at,
-                    style = Stroke(1.dp.toPx()),
-                )
-            }
+            ripples.list.forEach { r -> drawRipple(r.progress.value, r.at, ink) }
         }
     }
 }
 
-/** Two soft bands of light drifting along the top of the screen. */
-private fun DrawScope.drawAurora(t: Float, ink: Color) {
+/**
+ * A touch ripple: a soft glow that blooms and fades where the finger landed, then two thin rings
+ * that spread out one after the other, thinning as they go (eased out, like water).
+ */
+private fun DrawScope.drawRipple(p: Float, at: Offset, ink: Color) {
+    fun easeOut(x: Float) = 1f - (1f - x.coerceIn(0f, 1f)).let { it * it * it }
+    // The bloom: quick in, slow out.
+    val g = (p / 0.35f).coerceIn(0f, 1f)
+    val bloomR = 10.dp.toPx() + easeOut(g) * 34.dp.toPx()
+    val bloomA = 0.16f * (1f - easeOut(p))
+    drawCircle(
+        Brush.radialGradient(listOf(ink.copy(alpha = bloomA), Color.Transparent), center = at, radius = bloomR),
+        radius = bloomR,
+        center = at,
+    )
+    // Two rings, the second a little behind and fainter.
+    for ((delay, strength) in listOf(0f to 1f, 0.18f to 0.55f)) {
+        val q = ((p - delay) / (1f - delay)).coerceIn(0f, 1f)
+        if (q <= 0f || q >= 1f) continue
+        val e = easeOut(q)
+        val alpha = (1f - q) * (1f - q) * 0.42f * strength
+        drawCircle(
+            ink.copy(alpha = alpha),
+            radius = 6.dp.toPx() + e * 78.dp.toPx(),
+            center = at,
+            style = Stroke((1.6f - 1.1f * q).dp.toPx()),
+        )
+    }
+}
+
+/** Two soft bands of light drifting slowly across the screen at the clock's height. */
+private fun DrawScope.drawAurora(t: Float, ink: Color, centerY: Float?) {
     val w = size.width
-    val base = size.height * 0.1f
+    val base = (centerY ?: size.height * 0.2f) - 40.dp.toPx()
     for (band in 0..1) {
         val path = Path()
         val steps = 24
@@ -194,18 +210,18 @@ private fun DrawScope.drawAurora(t: Float, ink: Color) {
 
 /** The top of the sky: a barely visible tint that follows the day. */
 private fun skyColor(minute: Int, night: Boolean): Color {
-    if (night) return Color(0xFF05060B)
+    if (night) return Color(0xFF0A0E24)
     return keyframes(
         minute,
         listOf(
-            0 to Color(0xFF040509),
-            5 * 60 to Color(0xFF070912),
-            7 * 60 to Color(0xFF15131C), // dawn
-            10 * 60 to Color(0xFF0B1016),
-            15 * 60 to Color(0xFF0C1014),
-            19 * 60 to Color(0xFF1A110E), // dusk
-            21 * 60 + 30 to Color(0xFF08070C),
-            24 * 60 to Color(0xFF040509),
+            0 to Color(0xFF0A0E24),
+            5 * 60 to Color(0xFF141A3A),
+            7 * 60 to Color(0xFF3A2C4C), // dawn
+            10 * 60 to Color(0xFF1C3450),
+            15 * 60 to Color(0xFF1E3A52),
+            18 * 60 + 30 to Color(0xFF4A2A22), // dusk
+            21 * 60 + 30 to Color(0xFF151230),
+            24 * 60 to Color(0xFF0A0E24),
         ),
     )
 }
@@ -257,7 +273,8 @@ fun Modifier.shimmer(enabled: Boolean, color: Color): Modifier {
     }
     if (!enabled) return this
     return this
-        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+        // An extra layer only while the light passes (it's what lets the light touch text only).
+        .graphicsLayer { compositingStrategy = if (pass.value >= 0f) CompositingStrategy.Offscreen else CompositingStrategy.Auto }
         .drawWithContent {
             drawContent()
             val p = pass.value
@@ -276,79 +293,3 @@ fun Modifier.shimmer(enabled: Boolean, color: Color): Modifier {
         }
 }
 
-// --- Tilt and pick-up (accelerometer) --------------------------------------------------------------
-
-/** How the phone leans compared with how it's usually held (-1..1 each way), plus pick-ups. */
-class Motion {
-    val tilt = mutableStateOf(Offset.Zero)
-    /** Bumped when the phone is lifted from a flat position. */
-    val pickups: MutableIntState = mutableIntStateOf(0)
-}
-
-/**
- * Listens to the accelerometer while [tilt] or [pickup] is wanted (and home is active). Tilt is
- * relative to a slowly following baseline, so it's the same however you usually hold the phone.
- */
-@Composable
-fun rememberMotion(tilt: Boolean, pickup: Boolean): Motion {
-    val context = LocalContext.current
-    val motion = remember { Motion() }
-    DisposableEffect(tilt, pickup) {
-        if (!tilt && !pickup) {
-            motion.tilt.value = Offset.Zero
-            return@DisposableEffect onDispose { }
-        }
-        val sm = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
-        val sensor = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-        var bx = Float.NaN
-        var by = 0f
-        var sx = 0f
-        var sy = 0f
-        var flatSince = 0L
-        var lastPickup = 0L
-        val listener = object : SensorEventListener {
-            override fun onSensorChanged(e: SensorEvent) {
-                val x = e.values[0]
-                val y = e.values[1]
-                val z = e.values[2]
-                if (tilt) {
-                    if (bx.isNaN()) { bx = x; by = y }
-                    bx += (x - bx) * 0.02f
-                    by += (y - by) * 0.02f
-                    sx += ((x - bx) - sx) * 0.25f
-                    sy += ((y - by) - sy) * 0.25f
-                    motion.tilt.value = Offset((-sx / 4f).coerceIn(-1f, 1f), (sy / 4f).coerceIn(-1f, 1f))
-                }
-                if (pickup) {
-                    val now = SystemClock.uptimeMillis()
-                    val g = sqrt(x * x + y * y + z * z)
-                    val flat = abs(z) > 9f && g in 8.5f..11f
-                    if (flat) {
-                        if (flatSince == 0L) flatSince = now
-                    } else if (flatSince != 0L && now - flatSince > 1200 && abs(z) < 7f && now - lastPickup > 3000) {
-                        lastPickup = now
-                        flatSince = 0L
-                        motion.pickups.intValue++
-                    } else if (abs(z) < 7f) {
-                        flatSince = 0L
-                    }
-                }
-            }
-
-            override fun onAccuracyChanged(s: Sensor?, a: Int) {}
-        }
-        if (sensor != null) sm.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_UI)
-        onDispose {
-            sm.unregisterListener(listener)
-            motion.tilt.value = Offset.Zero
-        }
-    }
-    return motion
-}
-
-/** Phase of a wave passing down [count] rows: for row [i], 0 outside the wave, up to 1 at its peak. */
-fun waveBump(wave: Float, i: Int, count: Int): Float {
-    if (wave <= 0f || wave >= 1f) return 0f
-    val phase = wave * (count + 1.5f) - i
-    return if (phase in 0f..1.5f) sin(phase / 1.5f * PI.toFloat()) else 0f
-}

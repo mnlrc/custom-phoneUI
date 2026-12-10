@@ -11,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.LaunchedEffect
@@ -50,13 +51,11 @@ enum class TextColor(val label: String, val color: Color) {
 enum class Fx(val label: String, val constant: Boolean, val default: Boolean = true) {
     BREATHING("Breathing clock", true),
     SHIMMER("Shimmer", true),
-    TILT("Tilt depth", true, default = false),
     GLOW("Time glow", true),
     SKY("Sky", true),
     AURORA("Night aurora", true),
     CONSTELLATION("Day constellation", true),
     WAKE("Wake reveal", false),
-    PICKUP("Pick-up wave", false),
     MIDNIGHT("Midnight date", false),
     RIPPLES("Touch ripples", false),
 }
@@ -68,13 +67,30 @@ enum class UnderClock(val label: String) { NONE("Nothing"), ALARM("Next alarm"),
  * Night mode palettes: [ink] for the main text, [soft] for secondary text (date, info line),
  * [battery] for the ring or line. All are dimmed, so night turns the lights down.
  */
-enum class NightTint(val label: String, val ink: Color, val soft: Color, val battery: Color) {
-    MONO("Dim", Color(0xFF8C8C8C), Color(0xFF5E5E5E), Color(0xFF6A6A6A)),
-    SEPIA("Sepia", Color(0xFFA6957F), Color(0xFF6E6354), Color(0xFF85745F)),
-    RED("Red", Color(0xFFA8443C), Color(0xFF6E2C27), Color(0xFF8A322B)),
+enum class NightTint(val label: String, val base: Color) {
+    MONO("Grey", Color(0xFFE6E6E6)),
+    SEPIA("Sepia", Color(0xFFFFD9A8)),
+    AMBER("Amber", Color(0xFFFFB13B)),
+    RED("Red", Color(0xFFFF4B3E)),
+    ROSE("Rose", Color(0xFFFF6FA5)),
+    VIOLET("Violet", Color(0xFFB07CFF)),
+    BLUE("Blue", Color(0xFF5C8DFF)),
+    TEAL("Teal", Color(0xFF34E0C8)),
+    GREEN("Green", Color(0xFF7BE07A)),
+}
 
-    /** Deep night level 3 (not offered as a choice): a darker, dimmer red. */
-    DEEP("Deep", Color(0xFF7E2E28), Color(0xFF4C1C18), Color(0xFF5E211D)),
+/** The night colors actually used: the chosen tint at the chosen brightness. */
+data class NightPalette(val ink: Color, val soft: Color, val battery: Color) {
+    companion object {
+        fun of(tint: NightTint, brightness: Float): NightPalette {
+            fun dim(f: Float) = tint.base.let { Color(it.red * f, it.green * f, it.blue * f) }
+            val b = brightness.coerceIn(0.1f, 1f)
+            return NightPalette(ink = dim(b), soft = dim(b * 0.62f), battery = dim(b * 0.8f))
+        }
+
+        /** Deep night level 3: red, never brighter than half. */
+        fun deep(brightness: Float): NightPalette = of(NightTint.RED, minOf(brightness, 0.5f) * 0.85f)
+    }
 }
 
 /** Launcher-wide display settings. */
@@ -167,6 +183,20 @@ object UiSettings {
     var nightTint by mutableStateOf(NightTint.MONO)
         private set
 
+    /** How bright the night colors are (0.1..1). */
+    var nightBrightness by mutableFloatStateOf(0.55f)
+        private set
+
+    /** Until when tonight's night mode is skipped (epoch millis, 0 = not skipped). */
+    var nightSkipUntil by mutableLongStateOf(0L)
+        private set
+
+    /** Visibility of the sky gradient and the time glow (0..1). */
+    var skyLevel by mutableFloatStateOf(0.5f)
+        private set
+    var glowLevel by mutableFloatStateOf(0.5f)
+        private set
+
     private val fx = mutableStateMapOf<Fx, Boolean>()
 
     /** Is this motion effect turned on? */
@@ -189,6 +219,10 @@ object UiSettings {
         nightApps = sp.getInt("nightApps", 2).coerceIn(1, MAX_APPS)
         deepNight = sp.getInt("deepNight", 0).coerceIn(0, 3)
         Fx.entries.forEach { fx[it] = sp.getBoolean("fx_${it.name}", it.default) }
+        nightBrightness = sp.getFloat("nightBrightness", 0.55f)
+        nightSkipUntil = sp.getLong("nightSkipUntil", 0L)
+        skyLevel = sp.getFloat("skyLevel", 0.5f)
+        glowLevel = sp.getFloat("glowLevel", 0.5f)
         nightTint = runCatching { NightTint.valueOf(sp.getString("nightTint", null)!!) }.getOrDefault(NightTint.MONO)
     }
 
@@ -196,7 +230,48 @@ object UiSettings {
     fun chooseMaxApps(n: Int) { maxApps = n.coerceIn(1, MAX_APPS); sp.edit().putInt("maxApps", maxApps).apply() }
     fun chooseUnderClock(u: UnderClock) { underClock = u; sp.edit().putString("underClock", u.name).apply() }
     fun chooseSwipeUpApp(component: String?) { swipeUpApp = component; sp.edit().putString("swipeUpApp", component).apply() }
-    fun chooseNightEnabled(on: Boolean) { nightEnabled = on; sp.edit().putBoolean("nightEnabled", on).apply() }
+    /**
+     * Turning night mode off while a night is under way only skips the rest of that night: it
+     * comes back on its own the next evening. Turning it off outside the night window disables it.
+     */
+    fun chooseNightEnabled(on: Boolean) {
+        if (!on && nightEnabled && inNightWindow(nowMinute())) {
+            nightSkipUntil = currentNightEnd()
+            sp.edit().putLong("nightSkipUntil", nightSkipUntil).apply()
+            return
+        }
+        nightEnabled = on
+        nightSkipUntil = 0L
+        sp.edit().putBoolean("nightEnabled", on).putLong("nightSkipUntil", 0L).apply()
+    }
+
+    /** Night mode is on but skipped for the rest of tonight. */
+    val nightSkipped: Boolean get() = nightEnabled && System.currentTimeMillis() < nightSkipUntil
+
+    /** End of the night window that's under way now (epoch millis). */
+    private fun currentNightEnd(): Long {
+        val now = java.time.LocalDateTime.now()
+        var end = now.toLocalDate().atTime(nightEnd / 60, nightEnd % 60)
+        if (!end.isAfter(now)) end = end.plusDays(1)
+        return end.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+    }
+
+    private fun nowMinute(): Int = java.time.LocalTime.now().let { it.hour * 60 + it.minute }
+
+    fun changeNightBrightness(v: Float, save: Boolean) {
+        nightBrightness = v.coerceIn(0.1f, 1f)
+        if (save) sp.edit().putFloat("nightBrightness", nightBrightness).apply()
+    }
+
+    fun changeSkyLevel(v: Float, save: Boolean) {
+        skyLevel = v.coerceIn(0f, 1f)
+        if (save) sp.edit().putFloat("skyLevel", skyLevel).apply()
+    }
+
+    fun changeGlowLevel(v: Float, save: Boolean) {
+        glowLevel = v.coerceIn(0f, 1f)
+        if (save) sp.edit().putFloat("glowLevel", glowLevel).apply()
+    }
     fun chooseNightStart(min: Int) { nightStart = Math.floorMod(min, 24 * 60); sp.edit().putInt("nightStart", nightStart).apply() }
     fun chooseNightEnd(min: Int) { nightEnd = Math.floorMod(min, 24 * 60); sp.edit().putInt("nightEnd", nightEnd).apply() }
     fun chooseDeepNight(level: Int) { deepNight = level.coerceIn(0, 3); sp.edit().putInt("deepNight", deepNight).apply() }
@@ -205,6 +280,12 @@ object UiSettings {
 
     /** Is [minuteOfDay] inside the night window (which may cross midnight)? */
     fun isNight(minuteOfDay: Int): Boolean {
+        if (nightSkipped) return false
+        return inNightWindow(minuteOfDay)
+    }
+
+    /** Is [minuteOfDay] inside the night window (night mode on, skip ignored)? */
+    fun inNightWindow(minuteOfDay: Int): Boolean {
         if (!nightEnabled || nightStart == nightEnd) return false
         return if (nightStart < nightEnd) minuteOfDay in nightStart until nightEnd
         else minuteOfDay >= nightStart || minuteOfDay < nightEnd

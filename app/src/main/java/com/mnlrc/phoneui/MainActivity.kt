@@ -4,7 +4,7 @@ import androidx.compose.runtime.LaunchedEffect
 import com.mnlrc.phoneui.ui.NightGateOverlay
 import com.mnlrc.phoneui.ui.NightGate
 import com.mnlrc.phoneui.data.formatMinute
-import com.mnlrc.phoneui.data.NightTint
+import com.mnlrc.phoneui.data.NightPalette
 import com.mnlrc.phoneui.data.LocalNightTint
 import com.mnlrc.phoneui.data.LocalDeepNight
 import com.mnlrc.phoneui.data.DeepNight
@@ -138,13 +138,17 @@ class MainActivity : ComponentActivity(), HomeActions {
         setContent {
             val night = rememberNightActive()
             val deep = if (night) UiSettings.deepNight else 0
-            val tint = if (deep >= DeepNight.SLEEP) NightTint.DEEP else UiSettings.nightTint
+            val tint = if (deep >= DeepNight.SLEEP) NightPalette.deep(UiSettings.nightBrightness)
+            else NightPalette.of(UiSettings.nightTint, UiSettings.nightBrightness)
             val ink = when {
                 night -> tint.ink
                 else -> UiSettings.textColor.color
             }
             // Do Not Disturb follows level 3 while the launcher is open (and on screen on/off).
-            LaunchedEffect(deep >= DeepNight.SLEEP) { DeepNight.syncDnd(this@MainActivity) }
+            LaunchedEffect(
+                deep >= DeepNight.SLEEP, UiSettings.deepNight, UiSettings.nightEnabled,
+                UiSettings.nightStart, UiSettings.nightEnd, UiSettings.nightSkipUntil,
+            ) { DeepNight.syncDnd(this@MainActivity) }
             CompositionLocalProvider(
                 LocalLowPower provides (rememberLowPowerActive() || deep >= DeepNight.STILL),
                 LocalNight provides night,

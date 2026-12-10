@@ -40,7 +40,7 @@ A quiet, black-and-white Android launcher. It replaces the home screen with what
 **Look & comfort**
 - Text size and clock size sliders.
 - Text color: white, warm white or dim grey.
-- **Night mode** on a schedule. The text turns warm grey, the battery indicator turns amber, and home shows fewer apps.
+- **Night mode** on a schedule, in one of nine colors at the brightness you choose; home shows fewer apps. Turning it off mid-night only skips that night. **Deep night** goes further: no animations, a hold before apps open, and at level 3 only calls and messages, Do Not Disturb, and a thought parked for the morning.
 - **Low power mode:** off, with battery saver, or always. It stops continuous animations, and home pauses its animations after a few seconds without touch.
 
 Nothing is sent anywhere. The only network requests are the weather lookups.
@@ -85,7 +85,7 @@ app/src/main/java/com/mnlrc/phoneui/
     ├── AppListScreen.kt     Searchable app list
     ├── LetterScrubber.kt    Letter strip with magnifying lens
     ├── CustomCalendarScreen.kt Month grid, agenda, "your day"
-    ├── SettingsSheet.kt     Full-screen sheet (shared), settings rows, sliders, choices
+    ├── SettingsSheet.kt     Full-screen sheet (shared), settings pages per section, sliders, choices
     ├── Dashboard.kt         "Your days" dashboard
     ├── AppPicker.kt         App chooser (swipe-up app)
     ├── DailyThings.kt       Mood card, journal, screen-off dialog

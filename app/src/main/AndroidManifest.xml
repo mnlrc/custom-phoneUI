@@ -68,5 +68,7 @@
                 android:resource="@xml/lock_service" />
         </service>
         -->
+        <!-- Deep night: checks Do Not Disturb when the night starts and ends. -->
+        <receiver android:name=".data.DndReceiver" android:exported="false" />
     </application>
 </manifest>

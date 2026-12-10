@@ -10,6 +10,8 @@ class PhoneUiApp : Application() {
         super.onCreate()
         UiSettings.init(this)
         com.mnlrc.phoneui.data.DeepNight.init(this)
+        // Re-arms the night's Do Not Disturb check (alarms don't survive a reboot).
+        com.mnlrc.phoneui.data.DeepNight.syncDnd(this)
         FaceDownTracker.start(this)
     }
 }

@@ -149,7 +149,10 @@ fun AppListScreen(
         LazyColumn(
             state = listState,
             contentPadding = PaddingValues(bottom = 16.dp),
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().shimmer(
+                !com.mnlrc.phoneui.data.LocalLowPower.current && com.mnlrc.phoneui.data.UiSettings.fxOn(com.mnlrc.phoneui.data.Fx.SHIMMER),
+                Color.White,
+            ),
         ) {
             itemsIndexed(results, key = { _, app -> app.component.flattenToString() }) { index, app ->
                 AppRow(

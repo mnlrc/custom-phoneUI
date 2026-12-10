@@ -1,5 +1,6 @@
 package com.mnlrc.phoneui.ui
 
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.slideOutVertically
@@ -147,6 +148,8 @@ fun HomeScreen(
     favorites: List<ComponentName>,
     actions: HomeActions,
     resumes: Int,
+    /** Bumped when Home is pressed: closes settings and anything else open over home. */
+    homeRequests: Int = 0,
 ) {
     val byComponent = remember(apps) { apps.associateBy { it.component } }
     // At night, only the first few apps stay on home.
@@ -174,6 +177,18 @@ fun HomeScreen(
     var showDashboard by remember { mutableStateOf(false) }
     var showSwipePicker by remember { mutableStateOf(false) }
     var showJournal by remember { mutableStateOf(false) }
+    // Which settings page is open (-1 = the list of sections); kept so settings reopen there.
+    var settingsPage by remember { mutableIntStateOf(-1) }
+    // Pressing Home while something is open over home closes it.
+    LaunchedEffect(homeRequests) {
+        if (homeRequests > 0) {
+            showSettings = false
+            showWeather = false
+            showDashboard = false
+            showSwipePicker = false
+            showJournal = false
+        }
+    }
 
     // A coarse clock for the daily things (rechecked every minute and on every return to home).
     var now by remember { mutableStateOf(LocalDateTime.now()) }
@@ -225,10 +240,6 @@ fun HomeScreen(
     val anyConstant = Fx.entries.any { it.constant && UiSettings.fxOn(it) }
     val ambient = rememberAmbientTime(running = !still && anyConstant, idle = idle)
     val breathing = !still && UiSettings.fxOn(Fx.BREATHING)
-    val motionFx = rememberMotion(
-        tilt = !still && UiSettings.fxOn(Fx.TILT),
-        pickup = !still && UiSettings.fxOn(Fx.PICKUP),
-    )
     val ripples = rememberRipples()
     val reveal = remember { Animatable(1f) }
     LaunchedEffect(FaceDownTracker.screenOns) {
@@ -238,21 +249,12 @@ fun HomeScreen(
             reveal.animateTo(1f, tween(480, easing = FastOutSlowInEasing))
         }
     }
-    val wave = remember { Animatable(0f) }
-    LaunchedEffect(motionFx.pickups.intValue) {
-        if (motionFx.pickups.intValue > 0) {
-            wave.snapTo(0f)
-            wave.animateTo(1f, tween(900, easing = LinearEasing))
-            wave.snapTo(0f)
-        }
-    }
     // Window positions (plain holders: read while drawing, never recompose).
     val clockAt = remember { arrayOfNulls<Offset>(1) }
     val outerAt = remember { arrayOf(Offset.Zero) }
     val stars = remember(FaceDownTracker.version, today) { FaceDownTracker.unlockTimesOn(today) }
     val clockFx = ClockFx(
         breath = { if (breathing) breathAt(ambient.floatValue) else 0f },
-        tilt = { motionFx.tilt.value },
         reveal = { reveal.value },
         shimmer = !still && UiSettings.fxOn(Fx.SHIMMER),
         midnight = !still && UiSettings.fxOn(Fx.MIDNIGHT),
@@ -389,7 +391,8 @@ fun HomeScreen(
 
             // The middle of the screen: today's question, when it's time.
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                val parked = remember(DeepNight.version, night) { if (night) null else DeepNight.parked() }
+                // Last night's thought, once its morning has come (even if night mode was skipped).
+                val parked = remember(DeepNight.version, night, now) { if (night) null else DeepNight.parkedForMorning() }
                 when {
                     deep >= DeepNight.SLEEP -> ParkThought(onWriting = { writing = it })
                     parked != null -> MorningThought(parked)
@@ -408,14 +411,13 @@ fun HomeScreen(
                     Modifier
                         .fillMaxWidth()
                         .graphicsLayer {
-                            // Tilt depth: the apps drift the other way, so home has layers.
-                            val t = motionFx.tilt.value
+                            // Wake reveal: the apps rise in last.
                             val r = revealStep(reveal.value, 2)
-                            translationX = -t.x * 6.dp.toPx()
-                            translationY = -t.y * 6.dp.toPx() + (1f - r) * 10.dp.toPx()
+                            translationY = (1f - r) * 10.dp.toPx()
                             alpha = r
                         }
                         .padding(bottom = 132.dp)
+                        .shimmer(clockFx.shimmer, Color.White)
                         .verticalScroll(favScroll, enabled = favScroll.maxValue > 0)
                         .padding(end = 36.dp, start = 36.dp),
                 ) {
@@ -436,7 +438,6 @@ fun HomeScreen(
                             onMove = if (deep >= DeepNight.SLEEP) { _, _ -> } else actions::moveFavorite,
                             onRemove = if (deep >= DeepNight.SLEEP) { _ -> } else actions::removeFavorite,
                             onTouchStart = { touchOnApp[0] = true },
-                            wave = { wave.value },
                             modifier = Modifier.align(Alignment.BottomEnd),
                         )
                     }
@@ -455,6 +456,8 @@ fun HomeScreen(
         val lowNow = LocalLowPower.current
         SettingsSheet(
             scroll = settingsScroll,
+            page = settingsPage,
+            onPage = { settingsPage = it },
             sections = listOf(
                 SettingSection(
                     "Look",
@@ -515,28 +518,67 @@ fun HomeScreen(
                 ),
                 SettingSection(
                     "Motion",
-                    Fx.entries.map { f ->
-                        SettingChoice(f.label, listOf("On", "Off"), if (UiSettings.fxOn(f)) 0 else 1) { UiSettings.chooseFx(f, it == 0) }
+                    Fx.entries.flatMap { f ->
+                        val choice = SettingChoice(f.label, listOf("On", "Off"), if (UiSettings.fxOn(f)) 0 else 1) { UiSettings.chooseFx(f, it == 0) }
+                        val pct = { v: Float -> "${(v * 100).roundToInt()}%" }
+                        when (f) {
+                            Fx.SKY -> listOf(
+                                choice,
+                                SettingSlider(
+                                    "Sky visibility", UiSettings.skyLevel, 0f..1f, display = pct,
+                                    onChange = { UiSettings.changeSkyLevel(it, save = false) },
+                                    onDone = { UiSettings.changeSkyLevel(UiSettings.skyLevel, save = true) },
+                                    visible = UiSettings.fxOn(f),
+                                ),
+                            )
+                            Fx.GLOW -> listOf(
+                                choice,
+                                SettingSlider(
+                                    "Glow visibility", UiSettings.glowLevel, 0f..1f, display = pct,
+                                    onChange = { UiSettings.changeGlowLevel(it, save = false) },
+                                    onDone = { UiSettings.changeGlowLevel(UiSettings.glowLevel, save = true) },
+                                    visible = UiSettings.fxOn(f),
+                                ),
+                            )
+                            else -> listOf(choice)
+                        }
                     },
                 ),
                 SettingSection(
                     "Night",
                     listOf(
                         SettingChoice(
-                            "Night mode" + if (night) " · now" else "",
+                            "Night mode" + when {
+                                night -> " · now"
+                                UiSettings.nightSkipped -> " · off tonight"
+                                else -> ""
+                            },
                             listOf("On", "Off"),
-                            if (UiSettings.nightEnabled) 0 else 1,
+                            if (UiSettings.nightEnabled && !UiSettings.nightSkipped) 0 else 1,
                         ) { UiSettings.chooseNightEnabled(it == 0) },
                         SettingChoice(
                             "Night color",
-                            NightTint.entries.filter { it != NightTint.DEEP }.map { it.label },
+                            NightTint.entries.map { it.label },
                             UiSettings.nightTint.ordinal,
                         ) { UiSettings.chooseNightTint(NightTint.entries[it]) },
+                        SettingSlider(
+                            "Night brightness",
+                            UiSettings.nightBrightness,
+                            0.1f..1f,
+                            display = { "${(it * 100).roundToInt()}%" },
+                            onChange = { UiSettings.changeNightBrightness(it, save = false) },
+                            onDone = { UiSettings.changeNightBrightness(UiSettings.nightBrightness, save = true) },
+                            visible = UiSettings.nightEnabled,
+                        ),
                         SettingChoice(
                             "Deep night",
                             DeepNight.LABELS,
                             UiSettings.deepNight,
-                        ) { UiSettings.chooseDeepNight(it) },
+                        ) {
+                            UiSettings.chooseDeepNight(it)
+                            // Level 3 needs Do Not Disturb access: go straight to the page that grants it.
+                            if (it >= DeepNight.SLEEP && !DeepNight.canSetDnd(context)) DeepNight.askDndAccess(context)
+                        },
                         SettingItem(
                             DeepNight.DESCRIPTIONS[UiSettings.deepNight],
                             null,
@@ -546,7 +588,7 @@ fun HomeScreen(
                     ) + (
                         if (UiSettings.deepNight >= DeepNight.SLEEP && !DeepNight.canSetDnd(context)) listOf(
                             SettingItem("Allow Do Not Disturb", null, "So level 3 can silence the night") {
-                                context.startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                DeepNight.askDndAccess(context)
                             },
                         ) else emptyList()
                     ) + listOf(
@@ -681,11 +723,9 @@ private fun Clock(
 
     Column(
         modifier.graphicsLayer {
-            // Tilt depth: the clock floats a little toward the lean. Wake reveal: it rises in first.
-            val t = fx.tilt()
+            // Wake reveal: the clock rises in first.
             val r = revealStep(fx.reveal(), 0)
-            translationX = t.x * 10.dp.toPx()
-            translationY = t.y * 10.dp.toPx() + (1f - r) * 10.dp.toPx()
+            translationY = (1f - r) * 10.dp.toPx()
             alpha = r
         },
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -754,7 +794,6 @@ private fun Clock(
 /** What the clock needs for its motion effects (each a cheap read during drawing). */
 class ClockFx(
     val breath: () -> Float,
-    val tilt: () -> Offset,
     val reveal: () -> Float,
     val shimmer: Boolean,
     val midnight: Boolean,

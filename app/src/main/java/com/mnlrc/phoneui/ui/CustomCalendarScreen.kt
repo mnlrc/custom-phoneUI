@@ -132,7 +132,8 @@ fun CustomCalendarScreen(
         granted = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED
     }
 
-    Box(Modifier.fillMaxSize().systemBarsPadding()) {
+    val shimmerOn = !com.mnlrc.phoneui.data.LocalLowPower.current && com.mnlrc.phoneui.data.UiSettings.fxOn(com.mnlrc.phoneui.data.Fx.SHIMMER)
+    Box(Modifier.fillMaxSize().systemBarsPadding().shimmer(shimmerOn, Color.White)) {
         if (granted) {
             CalendarContent(resumes, onOpenEvent, onNewEvent)
         } else {

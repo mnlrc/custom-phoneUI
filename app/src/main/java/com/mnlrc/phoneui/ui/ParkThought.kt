@@ -1,5 +1,11 @@
 package com.mnlrc.phoneui.ui
 
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Arrangement
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
@@ -40,8 +46,26 @@ fun ParkThought(onWriting: (Boolean) -> Unit) {
     val soft = LocalNightTint.current.soft
     val parked = remember(DeepNight.version) { DeepNight.parked() }
     var writing by remember { mutableStateOf(false) }
-    var text by remember { mutableStateOf("") }
+    var text by remember { mutableStateOf(TextFieldValue("")) }
     val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+
+    fun startWriting(from: String) {
+        text = TextFieldValue(from, TextRange(from.length))
+        writing = true
+        onWriting(true)
+    }
+
+    fun stopWriting(save: Boolean) {
+        // Saving an empty line removes the parked thought.
+        if (save) DeepNight.park(text.text)
+        keyboard?.hide()
+        writing = false
+        onWriting(false)
+    }
+
+    // Back leaves the prompt without saving.
+    BackHandler(enabled = writing) { stopWriting(save = false) }
 
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(horizontal = 36.dp)) {
         when {
@@ -49,27 +73,49 @@ fun ParkThought(onWriting: (Boolean) -> Unit) {
                 LaunchedEffect(Unit) { focus.requestFocus() }
                 BasicTextField(
                     value = text,
-                    onValueChange = { text = it.take(140) },
+                    onValueChange = { text = if (it.text.length <= 140) it else it.copy(text = it.text.take(140)) },
                     textStyle = TextStyle(color = ink, fontSize = 20.sp, fontWeight = FontWeight.Light, textAlign = TextAlign.Center),
                     cursorBrush = SolidColor(ink),
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = {
-                        if (text.isNotBlank()) DeepNight.park(text)
-                        writing = false; onWriting(false)
-                    }),
+                    keyboardActions = KeyboardActions(onDone = { stopWriting(save = true) }),
                     modifier = Modifier.widthIn(max = 300.dp).focusRequester(focus),
                 )
-                Text("parked until morning once you press done", color = soft, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
+                Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(28.dp)) {
+                    Text(
+                        "cancel",
+                        color = soft,
+                        fontSize = 13.sp,
+                        modifier = Modifier
+                            .clickable(interactionSource = null, indication = null) { stopWriting(save = false) }
+                            .padding(8.dp),
+                    )
+                    Text(
+                        "park it",
+                        color = ink,
+                        fontSize = 13.sp,
+                        modifier = Modifier
+                            .clickable(interactionSource = null, indication = null) { stopWriting(save = true) }
+                            .padding(8.dp),
+                    )
+                }
             }
             parked != null -> {
-                Text(parked, color = soft, fontSize = 18.sp, fontWeight = FontWeight.Light, textAlign = TextAlign.Center)
-                Text(
-                    "parked · it'll be here in the morning",
-                    color = soft.copy(alpha = 0.7f),
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(top = 8.dp),
-                )
+                // Tap to change it (or empty it to remove it).
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .clickable(interactionSource = null, indication = null) { startWriting(parked) }
+                        .padding(12.dp),
+                ) {
+                    Text(parked, color = soft, fontSize = 18.sp, fontWeight = FontWeight.Light, textAlign = TextAlign.Center)
+                    Text(
+                        "parked until morning · tap to edit",
+                        color = soft.copy(alpha = 0.7f),
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
             }
             else -> {
                 Text(
@@ -78,9 +124,7 @@ fun ParkThought(onWriting: (Boolean) -> Unit) {
                     fontSize = 15.sp,
                     textAlign = TextAlign.Center,
                     modifier = Modifier
-                        .clickable(interactionSource = null, indication = null) {
-                            text = ""; writing = true; onWriting(true)
-                        }
+                        .clickable(interactionSource = null, indication = null) { startWriting("") }
                         .padding(12.dp),
                 )
             }
