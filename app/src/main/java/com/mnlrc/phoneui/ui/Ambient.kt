@@ -1,5 +1,6 @@
 package com.mnlrc.phoneui.ui
 
+import com.mnlrc.phoneui.data.StarStyle
 import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -141,17 +142,70 @@ fun AmbientBackground(
             }
         }
         if (aurora) drawAurora(time(), ink, glowCenter()?.y)
-        if (constellation && starPoints.isNotEmpty()) {
-            val t = time()
-            starPoints.forEachIndexed { i, (x, y, seed) ->
-                val newest = i == starPoints.lastIndex
-                val twinkle = 0.5f + 0.5f * sin(t * 0.9f + seed)
-                val a = (if (newest) 0.45f else 0.2f) + 0.14f * twinkle
-                drawCircle(ink.copy(alpha = a), radius = (if (newest) 1.7f else 1.2f).dp.toPx(), center = Offset(x * size.width, y * size.height))
-            }
-        }
+        if (constellation && starPoints.isNotEmpty()) drawUnlocks(starPoints, time(), ink, UiSettings.starStyle)
         if (ripplesOn) {
             ripples.list.forEach { r -> drawRipple(r.progress.value, r.at, ink) }
+        }
+    }
+}
+
+/**
+ * Today's unlocks, one mark each. Every mark drifts slowly on its own small loop (fireflies
+ * wander further), twinkles, and the newest is brighter.
+ */
+private fun DrawScope.drawUnlocks(points: List<Triple<Float, Float, Float>>, t: Float, ink: Color, style: StarStyle) {
+    val reach = (if (style == StarStyle.FIREFLIES) 16 else 7).dp.toPx()
+    val places = points.map { (x, y, seed) ->
+        // Two slow, unrelated sines per axis: a loop that never quite repeats.
+        val dx = sin(t * 0.21f + seed) * 0.7f + sin(t * 0.13f + seed * 2.3f) * 0.3f
+        val dy = cos(t * 0.17f + seed * 1.7f) * 0.7f + sin(t * 0.11f + seed * 0.6f) * 0.3f
+        Offset(x * size.width + dx * reach, y * size.height + dy * reach)
+    }
+    if (style == StarStyle.LINES && places.size > 1) {
+        // A constellation: the unlocks joined in the order they happened.
+        for (i in 1 until places.size) {
+            drawLine(ink.copy(alpha = 0.07f), places[i - 1], places[i], strokeWidth = 0.7.dp.toPx())
+        }
+    }
+    places.forEachIndexed { i, at ->
+        val seed = points[i].third
+        val newest = i == places.lastIndex
+        val twinkle = 0.5f + 0.5f * sin(t * 0.9f + seed)
+        val a = (if (newest) 0.45f else 0.2f) + 0.14f * twinkle
+        when (style) {
+            StarStyle.POINTS, StarStyle.LINES ->
+                drawCircle(ink.copy(alpha = a), radius = (if (newest) 1.7f else 1.2f).dp.toPx(), center = at)
+            StarStyle.STARS -> {
+                // A four-pointed sparkle that turns slowly; the rays pulse with the twinkle.
+                val r = (if (newest) 5f else 3.6f).dp.toPx() * (0.75f + 0.25f * twinkle)
+                val w = r * 0.22f
+                val turn = t * 0.15f + seed
+                val path = Path()
+                for (k in 0 until 8) {
+                    val ang = turn + k * (PI.toFloat() / 4f)
+                    val len = if (k % 2 == 0) r else w
+                    val p = Offset(at.x + cos(ang) * len, at.y + sin(ang) * len)
+                    if (k == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
+                }
+                path.close()
+                drawPath(path, ink.copy(alpha = (a * 1.3f).coerceAtMost(1f)))
+            }
+            StarStyle.FIREFLIES -> {
+                // A warm glow that slowly breathes in and out, each at its own pace.
+                val pulse = (0.5f + 0.5f * sin(t * (0.6f + seed * 0.08f) + seed)).let { it * it }
+                val warm = Color(
+                    ink.red * 0.6f + 1f * 0.4f,
+                    ink.green * 0.6f + 0.86f * 0.4f,
+                    ink.blue * 0.6f + 0.45f * 0.4f,
+                )
+                val halo = (if (newest) 11f else 8f).dp.toPx()
+                drawCircle(
+                    Brush.radialGradient(listOf(warm.copy(alpha = 0.22f * pulse), Color.Transparent), center = at, radius = halo),
+                    radius = halo,
+                    center = at,
+                )
+                drawCircle(warm.copy(alpha = 0.15f + 0.5f * pulse), radius = 1.4.dp.toPx(), center = at)
+            }
         }
     }
 }

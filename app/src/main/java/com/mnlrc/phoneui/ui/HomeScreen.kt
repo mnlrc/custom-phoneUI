@@ -1,5 +1,6 @@
 package com.mnlrc.phoneui.ui
 
+import com.mnlrc.phoneui.data.StarStyle
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.animation.togetherWith
@@ -540,6 +541,14 @@ fun HomeScreen(
                                     visible = UiSettings.fxOn(f),
                                 ),
                             )
+                            // How the unlocks look, only while they're shown.
+                            Fx.CONSTELLATION -> listOf(choice) + if (UiSettings.fxOn(f)) listOf(
+                                SettingChoice(
+                                    "Unlock style",
+                                    StarStyle.entries.map { it.label },
+                                    UiSettings.starStyle.ordinal,
+                                ) { UiSettings.chooseStarStyle(StarStyle.entries[it]) },
+                            ) else emptyList()
                             else -> listOf(choice)
                         }
                     },

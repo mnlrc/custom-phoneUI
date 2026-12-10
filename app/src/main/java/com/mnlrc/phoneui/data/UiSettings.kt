@@ -54,7 +54,7 @@ enum class Fx(val label: String, val constant: Boolean, val default: Boolean = t
     GLOW("Time glow", true),
     SKY("Sky", true),
     AURORA("Night aurora", true),
-    CONSTELLATION("Day constellation", true),
+    CONSTELLATION("Unlock stars", true),
     WAKE("Wake reveal", false),
     MIDNIGHT("Midnight date", false),
     RIPPLES("Touch ripples", false),
@@ -91,6 +91,14 @@ data class NightPalette(val ink: Color, val soft: Color, val battery: Color) {
         /** Deep night level 3: red, never brighter than half. */
         fun deep(brightness: Float): NightPalette = of(NightTint.RED, minOf(brightness, 0.5f) * 0.85f)
     }
+}
+
+/** How today's unlocks are drawn on home (the day constellation). */
+enum class StarStyle(val label: String) {
+    POINTS("Points"),
+    STARS("Stars"),
+    FIREFLIES("Fireflies"),
+    LINES("Lines"),
 }
 
 /** Launcher-wide display settings. */
@@ -202,6 +210,11 @@ object UiSettings {
     /** Is this motion effect turned on? */
     fun fxOn(f: Fx): Boolean = fx[f] ?: f.default
 
+    var starStyle by mutableStateOf(StarStyle.POINTS)
+        private set
+
+    fun chooseStarStyle(s: StarStyle) { starStyle = s; sp.edit().putString("starStyle", s.name).apply() }
+
     fun chooseFx(f: Fx, on: Boolean) { fx[f] = on; sp.edit().putBoolean("fx_${f.name}", on).apply() }
 
     /** Deep night level 0..3 (see DeepNight). */
@@ -219,6 +232,7 @@ object UiSettings {
         nightApps = sp.getInt("nightApps", 2).coerceIn(1, MAX_APPS)
         deepNight = sp.getInt("deepNight", 0).coerceIn(0, 3)
         Fx.entries.forEach { fx[it] = sp.getBoolean("fx_${it.name}", it.default) }
+        starStyle = runCatching { StarStyle.valueOf(sp.getString("starStyle", null)!!) }.getOrDefault(StarStyle.POINTS)
         nightBrightness = sp.getFloat("nightBrightness", 0.55f)
         nightSkipUntil = sp.getLong("nightSkipUntil", 0L)
         skyLevel = sp.getFloat("skyLevel", 0.5f)
