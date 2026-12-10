@@ -41,7 +41,7 @@ import kotlinx.coroutines.launch
 
 /** What the night overlay is showing: an app waiting for a hold, or a short "not now" note. */
 sealed interface NightGate {
-    data class Hold(val label: String, val open: () -> Unit) : NightGate
+    data class Hold(val label: String, val open: () -> Unit, val hint: String = "it's late · hold to open") : NightGate
     data class Blocked(val message: String) : NightGate
 }
 
@@ -105,7 +105,7 @@ fun NightGateOverlay(gate: NightGate, onDismiss: () -> Unit) {
                         }
                     }
                     Spacer(Modifier.height(16.dp))
-                    Text("it's late · hold to open", color = soft, fontSize = 13.sp)
+                    Text(gate.hint, color = soft, fontSize = 13.sp)
                 }
                 is NightGate.Blocked -> {
                     Text(gate.message, color = soft, fontSize = 17.sp, fontWeight = FontWeight.Light, textAlign = TextAlign.Center)

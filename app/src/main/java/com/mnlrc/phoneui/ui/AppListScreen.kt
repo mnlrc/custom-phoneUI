@@ -1,5 +1,10 @@
 package com.mnlrc.phoneui.ui
 
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.style.TextAlign
+import com.mnlrc.phoneui.data.HomeAlign
+import com.mnlrc.phoneui.data.UiSettings
 import android.content.ComponentName
 import android.graphics.Rect
 import androidx.compose.animation.core.Spring
@@ -78,15 +83,23 @@ fun AppListScreen(
     resumes: Int,
     onLaunch: (ComponentName, Rect?) -> Unit,
     onToggleFavorite: (AppEntry) -> Unit,
+    /** A focus session was started from search: go back home. */
+    onFocusStarted: () -> Unit = {},
 ) {
     val results = remember(apps, query) {
         val q = AppRepository.normalize(query)
         if (q.isEmpty()) apps
-        else {
-            val (starts, contains) = apps.filter { q in it.searchKey }.partition { it.searchKey.startsWith(q) }
-            starts + contains
-        }
+        else apps.mapNotNull { app -> matchScore(app.searchKey, q)?.let { app to it } }
+            .sortedBy { it.second } // stable: same score keeps alphabetical order
+            .map { it.first }
     }
+    // Typing "focus" (or close to it) offers a focus session above the apps.
+    val showFocus = remember(query) {
+        val q = AppRepository.normalize(query)
+        q.length >= 3 && (matchScore("focus", q) ?: 99) <= 4
+    }
+    var focusDialog by remember { mutableStateOf(false) }
+    var menuFor by remember { mutableStateOf<AppEntry?>(null) }
     val listState = rememberLazyListState()
     LaunchedEffect(query) { listState.scrollToItem(0) }
 
@@ -145,15 +158,29 @@ fun AppListScreen(
             if (query.isNotEmpty() || results.size < 15) emptyList()
             else results.map { indexLetter(it.searchKey) }.distinct()
         }
-        Box(Modifier.fillMaxSize()) {
+        PageAmbient(sky = UiSettings.listSky, ripples = UiSettings.listRipples, modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
             contentPadding = PaddingValues(bottom = 16.dp),
             modifier = Modifier.fillMaxSize().shimmer(
-                !com.mnlrc.phoneui.data.LocalLowPower.current && com.mnlrc.phoneui.data.UiSettings.fxOn(com.mnlrc.phoneui.data.Fx.SHIMMER),
+                !com.mnlrc.phoneui.data.LocalLowPower.current && UiSettings.listShimmer,
                 Color.White,
             ),
         ) {
+            if (showFocus) {
+                item(key = "focus") {
+                    Column(
+                        horizontalAlignment = listHorizontal(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(interactionSource = null, indication = null) { focusDialog = true }
+                            .padding(horizontal = 28.dp, vertical = 13.dp),
+                    ) {
+                        Text("Focus", color = LocalInk.current, fontSize = (20 * UiSettings.listTextScale).sp, fontWeight = FontWeight.Thin, fontStyle = FontStyle.Italic)
+                        Text("a quiet session · only your first home apps", color = Color(0xFF777777), fontSize = 12.sp)
+                    }
+                }
+            }
             itemsIndexed(results, key = { _, app -> app.component.flattenToString() }) { index, app ->
                 AppRow(
                     app = app,
@@ -166,7 +193,7 @@ fun AppListScreen(
                     onClick = { launch(app) },
                     onLongClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onToggleFavorite(app)
+                        menuFor = app
                     },
                 )
             }
@@ -184,6 +211,67 @@ fun AppListScreen(
         )
         }
     }
+
+    menuFor?.let { app ->
+        AppMenu(
+            app = app,
+            onHome = app.component in favorites,
+            homeCount = favorites.size,
+            onToggleHome = { onToggleFavorite(app) },
+            onDismiss = { menuFor = null },
+        )
+    }
+    if (focusDialog) {
+        val context = androidx.compose.ui.platform.LocalContext.current
+        FocusDialog(
+            onStart = { minutes ->
+                focusDialog = false
+                com.mnlrc.phoneui.data.Focus.start(context, minutes)
+                onQueryChange("")
+                onFocusStarted()
+            },
+            onDismiss = { focusDialog = false },
+        )
+    }
+}
+
+@Composable
+private fun listHorizontal(): Alignment.Horizontal = when (UiSettings.listAlign) {
+    HomeAlign.LEFT -> Alignment.Start
+    HomeAlign.CENTER -> Alignment.CenterHorizontally
+    HomeAlign.RIGHT -> Alignment.End
+}
+
+/**
+ * How well [q] matches an app's search key (lower is better), or null for no match. Exact starts
+ * first, then word starts, then anywhere; from 3 letters on, small typos are forgiven (one wrong,
+ * missing or extra letter; two from 6 letters on).
+ */
+internal fun matchScore(key: String, q: String): Int? {
+    if (key.startsWith(q)) return 0
+    val words = key.split(' ', '-', '.', '_').filter { it.isNotEmpty() }
+    if (words.any { it.startsWith(q) }) return 1
+    if (q in key) return 2
+    if (q.length < 3) return null
+    val allowed = if (q.length >= 6) 2 else 1
+    val d = (words + key).minOf { prefixDistance(it, q) }
+    return if (d <= allowed) 2 + d else null
+}
+
+/** Edit distance between [q] and the closest-matching start of [word]. */
+private fun prefixDistance(word: String, q: String): Int {
+    var prev = IntArray(word.length + 1) { 0 } // matching nothing of q against any prefix
+    for (j in 0..word.length) prev[j] = j
+    for (i in 1..q.length) {
+        val cur = IntArray(word.length + 1)
+        cur[0] = i
+        for (j in 1..word.length) {
+            val cost = if (q[i - 1] == word[j - 1]) 0 else 1
+            cur[j] = minOf(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+        }
+        prev = cur
+    }
+    return prev.minOrNull() ?: q.length
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -225,7 +313,12 @@ private fun LazyItemScope.AppRow(
     Text(
         text = if (isFavorite) "${app.label}  ·" else app.label,
         color = LocalInk.current,
-        fontSize = 20.sp,
+        fontSize = (20 * UiSettings.listTextScale).sp,
+        textAlign = when (UiSettings.listAlign) {
+            HomeAlign.LEFT -> TextAlign.Start
+            HomeAlign.CENTER -> TextAlign.Center
+            HomeAlign.RIGHT -> TextAlign.End
+        },
         fontWeight = FontWeight.Light,
         modifier = Modifier
             .animateItem(
@@ -247,7 +340,10 @@ private fun LazyItemScope.AppRow(
                 alpha = ((1f - f * (1.25f + 0.08f * k)).coerceIn(0f, 1f)) * dim
                 scaleX = scale
                 scaleY = scale
-                transformOrigin = TransformOrigin(0f, 0.5f)
+                transformOrigin = TransformOrigin(
+                    when (UiSettings.listAlign) { HomeAlign.LEFT -> 0f; HomeAlign.CENTER -> 0.5f; HomeAlign.RIGHT -> 1f },
+                    0.5f,
+                )
             }
             .combinedClickable(
                 interactionSource = interaction,

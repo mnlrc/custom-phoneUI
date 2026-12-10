@@ -1,5 +1,8 @@
 package com.mnlrc.phoneui.ui
 
+import com.mnlrc.phoneui.data.LowColor
+import androidx.compose.ui.draw.drawWithContent
+import com.mnlrc.phoneui.data.Focus
 import com.mnlrc.phoneui.data.StarStyle
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.layout.positionInWindow
@@ -163,7 +166,8 @@ fun HomeScreen(
     }
     // Deep night level 3: home holds only WhatsApp, Phone and Messages.
     val entries = if (deep >= DeepNight.SLEEP) apps.filter { it.component.packageName in deepHome }
-    else favorites.mapNotNull { byComponent[it] }.take(shownApps)
+    // Focus: only the first few home apps stay.
+    else favorites.mapNotNull { byComponent[it] }.take(if (Focus.active) minOf(UiSettings.focusApps, shownApps) else shownApps)
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val thresholdPx = with(density) { SWIPE_THRESHOLD_DP.dp.toPx() }
@@ -282,9 +286,18 @@ fun HomeScreen(
     LaunchedEffect(resumes) { pull.snapTo(0f) }
 
     val ripplesOn = !still && UiSettings.fxOn(Fx.RIPPLES)
+    // "Edge" battery style: a line around the whole screen.
+    val edge = UiSettings.batteryStyle == BatteryStyle.EDGE
+    val edgeBattery = if (edge) rememberBatteryState() else null
+    val edgeLevel = edgeBattery?.let { rememberEdgeLevel(it) }
+    val edgeTint = edgeBattery?.let { batteryTint(it.level) } ?: Color.White
     Box(
         Modifier
             .fillMaxSize()
+            .drawWithContent {
+                drawContent()
+                edgeLevel?.let { drawBatteryEdge(it(), edgeTint) }
+            }
             .onGloballyPositioned { outerAt[0] = it.positionInWindow() }
             .pointerInput(ripplesOn) {
                 if (!ripplesOn) return@pointerInput
@@ -370,6 +383,7 @@ fun HomeScreen(
                         onAlarmClick = actions::openClock,
                         onEventClick = actions::openEvent,
                     )
+                    if (Focus.active) FocusBanner()
                 },
                 info = {
                     InfoLine(
@@ -459,7 +473,14 @@ fun HomeScreen(
             scroll = settingsScroll,
             page = settingsPage,
             onPage = { settingsPage = it },
-            sections = listOf(
+            sections = run {
+                val pct = { v: Float -> "${(v * 100).roundToInt()}%" }
+                fun onOff(title: String, on: Boolean, choose: (Boolean) -> Unit) =
+                    SettingChoice(title, listOf("On", "Off"), if (on) 0 else 1) { choose(it == 0) }
+                // [get] is read again when the finger lifts, so the saved value is the final one.
+                fun slider(title: String, get: () -> Float, range: ClosedFloatingPointRange<Float>, change: (Float, Boolean) -> Unit, visible: Boolean = true, display: (Float) -> String = pct) =
+                    SettingSlider(title, get(), range, display = display, onChange = { change(it, false) }, onDone = { change(get(), true) }, visible = visible)
+                listOf(
                 SettingSection(
                     "Look",
                     listOf(
@@ -467,7 +488,7 @@ fun HomeScreen(
                             "Text size",
                             UiSettings.textScale,
                             UiSettings.TEXT_RANGE,
-                            display = { "${(it * 100).roundToInt()}%" },
+                            display = pct,
                             onChange = { UiSettings.changeTextScale(it, save = false) },
                             onDone = { UiSettings.changeTextScale(UiSettings.textScale, save = true) },
                         ),
@@ -475,26 +496,47 @@ fun HomeScreen(
                             "Clock size",
                             UiSettings.clockScale,
                             UiSettings.CLOCK_RANGE,
-                            display = { "${(it * 100).roundToInt()}%" },
+                            display = pct,
                             onChange = { UiSettings.changeClockScale(it, save = false) },
                             onDone = { UiSettings.changeClockScale(UiSettings.clockScale, save = true) },
                         ),
+                        SettingChoice("Time format", listOf("24 h", "12 h"), if (UiSettings.clock24) 0 else 1) { UiSettings.chooseClock24(it == 0) },
+                        onOff("Seconds", UiSettings.showSeconds, UiSettings::chooseShowSeconds),
                         SettingChoice(
                             "Text color",
                             TextColor.entries.map { it.label },
                             UiSettings.textColor.ordinal,
                         ) { UiSettings.chooseTextColor(TextColor.entries[it]) },
                         SettingChoice(
-                            "Battery",
-                            BatteryStyle.entries.map { it.label },
-                            UiSettings.batteryStyle.ordinal,
-                        ) { UiSettings.chooseBatteryStyle(BatteryStyle.entries[it]) },
-                        SettingChoice(
                             "Under the clock",
                             UnderClock.entries.map { it.label },
                             UiSettings.underClock.ordinal,
                         ) { UiSettings.chooseUnderClock(UnderClock.entries[it]) },
                     ),
+                    resetKeys = listOf("textScale", "clockScale", "clock24", "showSeconds", "textColor", "underClock"),
+                ),
+                SettingSection(
+                    "Battery",
+                    listOf(
+                        SettingChoice(
+                            "Style",
+                            BatteryStyle.entries.map { it.label },
+                            UiSettings.batteryStyle.ordinal,
+                        ) { UiSettings.chooseBatteryStyle(BatteryStyle.entries[it]) },
+                        onOff("Low battery color", UiSettings.lowBatteryOn, UiSettings::chooseLowBatteryOn),
+                        slider(
+                            "Low below", { UiSettings.lowBatteryAt / 100f }, 0.05f..0.5f,
+                            { v, _ -> UiSettings.chooseLowBatteryAt((v * 100).roundToInt()) },
+                            visible = UiSettings.lowBatteryOn,
+                        ),
+                    ) + (
+                        if (UiSettings.lowBatteryOn) listOf(
+                            SettingChoice("Low color", LowColor.entries.map { it.label }, UiSettings.lowColor.ordinal) {
+                                UiSettings.chooseLowColor(LowColor.entries[it])
+                            },
+                        ) else emptyList()
+                    ),
+                    resetKeys = listOf("batteryStyle", "lowBatteryOn", "lowBatteryAt", "lowColor"),
                 ),
                 SettingSection(
                     "Home apps",
@@ -510,36 +552,33 @@ fun HomeScreen(
                             onMinus = { UiSettings.chooseMaxApps(UiSettings.maxApps - 1) },
                             onPlus = { UiSettings.chooseMaxApps(UiSettings.maxApps + 1) },
                         ),
+                        slider("Line spacing", { UiSettings.appSpacing }, UiSettings.SPACING_RANGE, UiSettings::changeAppSpacing),
+                        slider(
+                            "Letter spacing", { UiSettings.letterSpacing }, UiSettings.LETTER_RANGE, UiSettings::changeLetterSpacing,
+                            display = { "+${(it * 100).roundToInt()}" },
+                        ),
                         SettingItem(
                             "Swipe up opens",
                             UiSettings.swipeUpApp?.let { c -> apps.firstOrNull { it.component.flattenToString() == c }?.label } ?: "Default browser",
                             "",
                         ) { showSwipePicker = true },
                     ),
+                    resetKeys = listOf("homeAlign", "maxApps", "appSpacing", "letterSpacing", "swipeUpApp"),
                 ),
                 SettingSection(
                     "Motion",
                     Fx.entries.flatMap { f ->
                         val choice = SettingChoice(f.label, listOf("On", "Off"), if (UiSettings.fxOn(f)) 0 else 1) { UiSettings.chooseFx(f, it == 0) }
-                        val pct = { v: Float -> "${(v * 100).roundToInt()}%" }
                         when (f) {
                             Fx.SKY -> listOf(
                                 choice,
-                                SettingSlider(
-                                    "Sky visibility", UiSettings.skyLevel, 0f..1f, display = pct,
-                                    onChange = { UiSettings.changeSkyLevel(it, save = false) },
-                                    onDone = { UiSettings.changeSkyLevel(UiSettings.skyLevel, save = true) },
-                                    visible = UiSettings.fxOn(f),
-                                ),
+                                slider("Sky visibility", { UiSettings.skyLevel }, 0f..1f, UiSettings::changeSkyLevel, visible = UiSettings.fxOn(f)),
+                                slider("Day tint", { UiSettings.dayTint }, 0f..1f, UiSettings::changeDayTint, visible = UiSettings.fxOn(f)),
+                                slider("Season tint", { UiSettings.seasonTint }, 0f..1f, UiSettings::changeSeasonTint, visible = UiSettings.fxOn(f)),
                             )
                             Fx.GLOW -> listOf(
                                 choice,
-                                SettingSlider(
-                                    "Glow visibility", UiSettings.glowLevel, 0f..1f, display = pct,
-                                    onChange = { UiSettings.changeGlowLevel(it, save = false) },
-                                    onDone = { UiSettings.changeGlowLevel(UiSettings.glowLevel, save = true) },
-                                    visible = UiSettings.fxOn(f),
-                                ),
+                                slider("Glow visibility", { UiSettings.glowLevel }, 0f..1f, UiSettings::changeGlowLevel, visible = UiSettings.fxOn(f)),
                             )
                             // How the unlocks look, only while they're shown.
                             Fx.CONSTELLATION -> listOf(choice) + if (UiSettings.fxOn(f)) listOf(
@@ -552,6 +591,23 @@ fun HomeScreen(
                             else -> listOf(choice)
                         }
                     },
+                    resetKeys = Fx.entries.map { "fx_${it.name}" } + listOf("skyLevel", "dayTint", "seasonTint", "glowLevel", "starStyle"),
+                ),
+                SettingSection(
+                    "Calendar & list",
+                    listOf(
+                        onOff("List sky", UiSettings.listSky, UiSettings::chooseListSky),
+                        onOff("List ripples", UiSettings.listRipples, UiSettings::chooseListRipples),
+                        onOff("List shimmer", UiSettings.listShimmer, UiSettings::chooseListShimmer),
+                        slider("List text size", { UiSettings.listTextScale }, UiSettings.LIST_TEXT_RANGE, UiSettings::changeListTextScale),
+                        SettingChoice("List position", HomeAlign.entries.map { it.label }, UiSettings.listAlign.ordinal) {
+                            UiSettings.chooseListAlign(HomeAlign.entries[it])
+                        },
+                        onOff("Calendar sky", UiSettings.calSky, UiSettings::chooseCalSky),
+                        onOff("Calendar ripples", UiSettings.calRipples, UiSettings::chooseCalRipples),
+                        onOff("Calendar shimmer", UiSettings.calShimmer, UiSettings::chooseCalShimmer),
+                    ),
+                    resetKeys = listOf("listSky", "listRipples", "listShimmer", "listTextScale", "listAlign", "calSky", "calRipples", "calShimmer"),
                 ),
                 SettingSection(
                     "Night",
@@ -620,6 +676,10 @@ fun HomeScreen(
                             onPlus = { UiSettings.chooseNightApps(UiSettings.nightApps + 1) },
                         ),
                     ),
+                    resetKeys = listOf(
+                        "nightEnabled", "nightSkipUntil", "nightTint", "nightBrightness", "deepNight",
+                        "nightStart", "nightEnd", "nightApps",
+                    ),
                 ),
                 SettingSection(
                     "Home",
@@ -645,9 +705,27 @@ fun HomeScreen(
                             listOf("On", "Off"),
                             if (UiSettings.moodEnabled) 0 else 1,
                         ) { UiSettings.chooseMoodEnabled(it == 0) },
+                        SettingStepper(
+                            "Screen time goal",
+                            formatDuration(UiSettings.screenGoalMin * 60_000L),
+                            onMinus = { UiSettings.chooseScreenGoal(UiSettings.screenGoalMin - 30) },
+                            onPlus = { UiSettings.chooseScreenGoal(UiSettings.screenGoalMin + 30) },
+                        ),
+                        SettingChoice(
+                            "Gentle reminder",
+                            listOf("Off", "20 min", "30 min", "45 min"),
+                            listOf(0, 20, 30, 45).indexOf(UiSettings.reminderMin).coerceAtLeast(0),
+                        ) { UiSettings.chooseReminder(listOf(0, 20, 30, 45)[it]) },
+                        SettingStepper(
+                            "Apps while focusing",
+                            "${UiSettings.focusApps}",
+                            onMinus = { UiSettings.chooseFocusApps(UiSettings.focusApps - 1) },
+                            onPlus = { UiSettings.chooseFocusApps(UiSettings.focusApps + 1) },
+                        ),
                         SettingItem("Mood journal", null, "Your answers to the daily question") { showJournal = true },
-                        SettingItem("Your days", null, "Screen time, unlocks, face down, mood") { showDashboard = true },
+                        SettingItem("Your days", null, "Screen time, unlocks, streaks, focus, mood") { showDashboard = true },
                     ),
+                    resetKeys = listOf("moodEnabled", "screenGoalMin", "reminderMin", "focusApps"),
                 ),
                 SettingSection(
                     "Power",
@@ -658,8 +736,11 @@ fun HomeScreen(
                             UiSettings.powerMode.ordinal,
                         ) { UiSettings.choosePowerMode(PowerMode.entries[it]) },
                     ),
+                    resetKeys = listOf("powerMode"),
                 ),
-            ),
+            
+                )
+            },
             onDismiss = { showSettings = false },
         )
     }
@@ -719,14 +800,16 @@ private fun Clock(
     fx: ClockFx,
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
     var now by remember { mutableStateOf(LocalDateTime.now()) }
+    // Seconds tick only while home is awake (not in low power or deep night).
+    val seconds = UiSettings.showSeconds && !LocalLowPower.current
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(seconds) {
         while (true) {
             now = LocalDateTime.now()
-            // Wake up right after the next minute boundary.
-            delay((60 - now.second) * 1000L - now.nano / 1_000_000 + 50)
+            // Wake up right after the next second (or minute) boundary.
+            if (seconds) delay(1000L - now.nano / 1_000_000 + 20)
+            else delay((60 - now.second) * 1000L - now.nano / 1_000_000 + 50)
         }
     }
 
@@ -741,25 +824,46 @@ private fun Clock(
     ) {
         val clockScale = UiSettings.clockScale
         val battery = rememberBatteryState()
+        val style = UiSettings.batteryStyle
+        // The night tint at night, white otherwise; the low-battery color below the threshold.
+        val tint = batteryTint(battery.level)
+        val fillAnim = if (style == BatteryStyle.FILL) rememberBatteryAnim(battery) else null
+        val ink = LocalInk.current
         val time = @Composable {
-            PressableText(
-                text = now.format(timeFormatter(context)),
+            val is24 = UiSettings.clock24
+            ClockFace(
+                time = now.format(DateTimeFormatter.ofPattern(if (is24) "HH:mm" else "h:mm", Locale.getDefault())),
+                seconds = if (seconds) "%02d".format(now.second) else null,
+                amPm = if (is24) null else now.format(DateTimeFormatter.ofPattern("a", Locale.ENGLISH)).lowercase(),
                 fontSize = 68f * clockScale,
-                weight = FontWeight.Thin,
-                color = LocalInk.current,
+                color = ink,
                 onClick = onTimeClick,
                 modifier = Modifier
                     .onGloballyPositioned { fx.onCenter(it.boundsInWindow().center) }
                     .graphicsLayer { alpha = 1f - 0.2f * fx.breath() }
-                    .shimmer(fx.shimmer, Color.White),
+                    .shimmer(fx.shimmer, Color.White)
+                    .then(if (fillAnim != null) Modifier.fillLevel({ fillAnim.shown.value }, tint) else Modifier),
             )
         }
-        // Amber at night, white otherwise.
-        val tint = if (LocalNight.current) LocalNightTint.current.battery else Color.White
-        when (UiSettings.batteryStyle) {
+        when (style) {
             BatteryStyle.RING -> {
                 BatteryRing(battery = battery, modifier = Modifier.size(232.dp * clockScale), tint = tint) { time() }
                 Spacer(Modifier.height(14.dp))
+            }
+            BatteryStyle.FILL, BatteryStyle.EDGE -> {
+                // Fill: the digits are the battery. Edge: drawn around the screen by home.
+                Spacer(Modifier.height(24.dp * clockScale))
+                time()
+                Spacer(Modifier.height(14.dp))
+            }
+            BatteryStyle.ARC -> {
+                BatteryArc(battery, tint, Modifier.width(250.dp * clockScale).height(150.dp * clockScale)) { time() }
+                Spacer(Modifier.height(14.dp))
+            }
+            BatteryStyle.HOURGLASS -> {
+                Spacer(Modifier.height(24.dp * clockScale))
+                time()
+                BatteryHourglass(battery, tint, Modifier.padding(top = 2.dp, bottom = 12.dp).size(20.dp * clockScale, 34.dp * clockScale))
             }
             BatteryStyle.LINE -> {
                 Spacer(Modifier.height(24.dp * clockScale))
@@ -1007,5 +1111,50 @@ private fun PressableText(
 internal fun androidx.compose.ui.geometry.Rect.toRect() =
     Rect(left.toInt(), top.toInt(), right.toInt(), bottom.toInt())
 
-private fun timeFormatter(context: Context): DateTimeFormatter =
-    DateTimeFormatter.ofPattern(if (DateFormat.is24HourFormat(context)) "HH:mm" else "h:mm", Locale.getDefault())
+/**
+ * The time, with the seconds small at its top right and am/pm small at its bottom right. The
+ * small parts sit outside the time's own width, so the time stays centered.
+ */
+@Composable
+private fun ClockFace(
+    time: String,
+    seconds: String?,
+    amPm: String?,
+    fontSize: Float,
+    color: Color,
+    onClick: (Rect?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val small = (fontSize * 0.22f).coerceAtLeast(11f)
+    androidx.compose.ui.layout.Layout(
+        content = {
+            PressableText(text = time, fontSize = fontSize, weight = FontWeight.Thin, color = color, onClick = onClick, modifier = modifier)
+            if (seconds != null) Text(seconds, color = color.copy(alpha = 0.6f), fontSize = small.sp, fontWeight = FontWeight.Light)
+            if (amPm != null) Text(amPm, color = color.copy(alpha = 0.6f), fontSize = small.sp, fontWeight = FontWeight.Light)
+        },
+    ) { measurables, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val t = measurables[0].measure(loose)
+        var i = 1
+        val sec = if (seconds != null) measurables[i++].measure(loose) else null
+        val ap = if (amPm != null) measurables[i].measure(loose) else null
+        val gap = (3 * density).toInt()
+        layout(t.width, t.height) {
+            t.place(0, 0)
+            sec?.place(t.width + gap, (t.height * 0.22f).toInt())
+            ap?.place(t.width + gap, (t.height * 0.80f).toInt() - ap.height)
+        }
+    }
+}
+
+/** The battery's color: night tint or white, or the low-battery color once it runs low. */
+@Composable
+private fun batteryTint(level: Float): Color {
+    val night = LocalNight.current
+    val base = if (night) LocalNightTint.current.battery else Color.White
+    if (!UiSettings.lowBatteryOn || level * 100f >= UiSettings.lowBatteryAt) return base
+    val c = UiSettings.lowColor.color
+    if (!night) return c
+    val f = UiSettings.nightBrightness.coerceAtLeast(0.4f)
+    return Color(c.red * f, c.green * f, c.blue * f)
+}

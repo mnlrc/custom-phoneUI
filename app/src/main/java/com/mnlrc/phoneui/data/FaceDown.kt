@@ -70,7 +70,7 @@ object FaceDownTracker {
             object : BroadcastReceiver() {
                 override fun onReceive(c: Context, intent: Intent) {
                     when (intent.action) {
-                        Intent.ACTION_SCREEN_OFF -> { markScreenOff(); onScreenOff(); DeepNight.syncDnd(c) }
+                        Intent.ACTION_SCREEN_OFF -> { markScreenOff(); onScreenOff(); DeepNight.syncDnd(c); Reminder.disarm(c) }
                         Intent.ACTION_SCREEN_ON -> { markScreenOn(); onScreenOn(); DeepNight.syncDnd(c); screenOns++ }
                     }
                 }
@@ -84,7 +84,11 @@ object FaceDownTracker {
             app,
             object : BroadcastReceiver() {
                 override fun onReceive(c: Context, intent: Intent) {
-                    if (intent.action == Intent.ACTION_USER_PRESENT) { markUnlock(); screenOns++ }
+                    if (intent.action == Intent.ACTION_USER_PRESENT) {
+                        markUnlock(); screenOns++
+                        // Unlocked straight into an app: the reminder counts from now.
+                        if (!Reminder.launcherInFront) Reminder.arm(c)
+                    }
                 }
             },
             IntentFilter(Intent.ACTION_USER_PRESENT),
@@ -171,6 +175,17 @@ object FaceDownTracker {
         val end = minOf(System.currentTimeMillis(), day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli())
         if (end <= start) return null
         return (end - start - screenOffOn(day, zone)).coerceAtLeast(0L)
+    }
+
+    /**
+     * The longest time between two unlocks on [day] (for today, the time since the last unlock
+     * counts too). Null when there aren't two unlocks to measure between.
+     */
+    fun longestBreakOn(day: LocalDate): Long? {
+        val times = unlockTimesOn(day).sorted().toMutableList()
+        if (day == LocalDate.now() && times.isNotEmpty()) times += System.currentTimeMillis()
+        if (times.size < 2) return null
+        return times.zipWithNext { a, b -> b - a }.maxOrNull()
     }
 
     /** How many times the screen was turned on during [day]. */

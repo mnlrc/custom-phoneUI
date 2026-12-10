@@ -1,5 +1,13 @@
 package com.mnlrc.phoneui
 
+import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.fillMaxSize
+import com.mnlrc.phoneui.ui.Undo
+import com.mnlrc.phoneui.ui.UndoBar
+import com.mnlrc.phoneui.data.Reminder
+import com.mnlrc.phoneui.data.Focus
 import androidx.compose.runtime.LaunchedEffect
 import com.mnlrc.phoneui.ui.NightGateOverlay
 import com.mnlrc.phoneui.ui.NightGate
@@ -172,16 +180,25 @@ class MainActivity : ComponentActivity(), HomeActions {
                 onBackground = onBackground,
             )
             nightGate?.let { NightGateOverlay(it) { nightGate = null } }
+            androidx.compose.foundation.layout.Box(
+                androidx.compose.ui.Modifier.fillMaxSize().navigationBarsPadding().padding(bottom = 28.dp),
+                contentAlignment = androidx.compose.ui.Alignment.BottomCenter,
+            ) { UndoBar() }
             }
         }
     }
 
     override fun onStart() {
         super.onStart()
+        Reminder.launcherInFront = true
+        Reminder.disarm(this)
         widgetHost.startListening()
     }
 
     override fun onStop() {
+        // Off into an app (screen still on): the gentle reminder starts counting.
+        Reminder.launcherInFront = false
+        Reminder.arm(this)
         onBackground.value?.invoke()
         super.onStop()
         try {
@@ -193,6 +210,7 @@ class MainActivity : ComponentActivity(), HomeActions {
     override fun onResume() {
         super.onResume()
         DeepNight.syncDnd(this)
+        Focus.expireIfDone(this)
         resumes++
     }
 
@@ -248,8 +266,17 @@ class MainActivity : ComponentActivity(), HomeActions {
             nightGate = NightGate.Hold(label, open)
             return
         }
+        // Focus: apps other than the ones kept on home (and the clock and calendar) need a hold.
+        if (Focus.active && (pkg == null || pkg !in focusPackages())) {
+            nightGate = NightGate.Hold(label, open, hint = "focusing · hold to open")
+            return
+        }
         open()
     }
+
+    /** What a focus session lets through without a hold: home's first apps, the clock, calendars. */
+    private fun focusPackages(): Set<String> =
+        favorites.take(UiSettings.focusApps).map { it.packageName }.toSet() + CLOCK_PACKAGES + DeepNight.CALENDARS
 
     private fun scaleUp(bounds: Rect?): Bundle? = bounds?.let {
         ActivityOptions.makeScaleUpAnimation(window.decorView, it.left, it.top, it.width(), it.height()).toBundle()
@@ -272,27 +299,40 @@ class MainActivity : ComponentActivity(), HomeActions {
     private fun toggleFavorite(app: AppEntry) {
         if (app.component in favorites) {
             removeFavorite(app.component)
-            Toast.makeText(this, "${app.label} removed from home", Toast.LENGTH_SHORT).show()
             return
         }
         if (favorites.size >= UiSettings.maxApps) {
             Toast.makeText(this, "Home already has ${UiSettings.maxApps} apps. Remove one first (or allow more in settings).", Toast.LENGTH_SHORT).show()
             return
         }
+        val before = favorites.toList()
         favorites.add(app.component)
         prefs.favorites = favorites.toList()
-        Toast.makeText(this, "${app.label} added to home", Toast.LENGTH_SHORT).show()
+        Undo.offer("${app.label} added to home") { setFavorites(before) }
     }
 
+    private fun setFavorites(list: List<android.content.ComponentName>) {
+        favorites.clear()
+        favorites.addAll(list)
+        prefs.favorites = list
+    }
+
+    private fun labelOf(component: android.content.ComponentName) =
+        apps.firstOrNull { it.component == component }?.label ?: "App"
+
     override fun removeFavorite(component: android.content.ComponentName) {
+        val before = favorites.toList()
         favorites.remove(component)
         prefs.favorites = favorites.toList()
+        Undo.offer("${labelOf(component)} removed") { setFavorites(before) }
     }
 
     override fun moveFavorite(from: Int, to: Int) {
         if (from !in favorites.indices || to !in favorites.indices || from == to) return
+        val before = favorites.toList()
         favorites.add(to, favorites.removeAt(from))
         prefs.favorites = favorites.toList()
+        Undo.offer("${labelOf(favorites[to])} moved") { setFavorites(before) }
     }
 
     // ---- Home gestures ----

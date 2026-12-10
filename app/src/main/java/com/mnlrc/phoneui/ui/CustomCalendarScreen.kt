@@ -132,7 +132,12 @@ fun CustomCalendarScreen(
         granted = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED
     }
 
-    val shimmerOn = !com.mnlrc.phoneui.data.LocalLowPower.current && com.mnlrc.phoneui.data.UiSettings.fxOn(com.mnlrc.phoneui.data.Fx.SHIMMER)
+    val shimmerOn = !com.mnlrc.phoneui.data.LocalLowPower.current && com.mnlrc.phoneui.data.UiSettings.calShimmer
+    PageAmbient(
+        sky = com.mnlrc.phoneui.data.UiSettings.calSky,
+        ripples = com.mnlrc.phoneui.data.UiSettings.calRipples,
+        modifier = Modifier.fillMaxSize(),
+    ) {
     Box(Modifier.fillMaxSize().systemBarsPadding().shimmer(shimmerOn, Color.White)) {
         if (granted) {
             CalendarContent(resumes, onOpenEvent, onNewEvent)
@@ -166,6 +171,7 @@ fun CustomCalendarScreen(
         }
     }
 }
+    }
 
 @Composable
 private fun CalendarContent(
@@ -514,7 +520,7 @@ private fun EventRow(
     showDate: Boolean = false,
 ) {
     val context = LocalContext.current
-    val is24 = DateFormat.is24HourFormat(context)
+    val is24 = com.mnlrc.phoneui.data.UiSettings.clock24
     val timeFmt = remember(is24) { DateTimeFormatter.ofPattern(if (is24) "HH:mm" else "h:mm a", Locale.getDefault()) }
     val dateFmt = remember { DateTimeFormatter.ofPattern("EEE d MMM", Locale.getDefault()) }
     val start = Instant.ofEpochMilli(e.begin).atZone(zone)

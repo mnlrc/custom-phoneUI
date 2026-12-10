@@ -63,7 +63,7 @@ fun UnderClockLine(
 ) {
     if (mode == UnderClock.NONE) return
     val context = LocalContext.current
-    val is24 = DateFormat.is24HourFormat(context)
+    val is24 = com.mnlrc.phoneui.data.UiSettings.clock24
     val timeFmt = remember(is24) { DateTimeFormatter.ofPattern(if (is24) "HH:mm" else "h:mm a", Locale.getDefault()) }
     val dayFmt = remember { DateTimeFormatter.ofPattern("EEE", Locale.getDefault()) }
     val zone = ZoneId.systemDefault()

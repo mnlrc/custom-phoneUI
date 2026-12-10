@@ -1,5 +1,8 @@
 package com.mnlrc.phoneui.ui
 
+import com.mnlrc.phoneui.data.toLocalTime
+import com.mnlrc.phoneui.data.UiSettings
+import com.mnlrc.phoneui.data.Focus
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -84,6 +87,29 @@ fun DashboardSheet(onDismiss: () -> Unit) {
         }
     }
     val now = logs.last()
+    // Days in a row (before today) with screen time under the goal; today counts once it's under.
+    val goal = UiSettings.screenGoalMin * 60_000L
+    val streak = remember(FaceDownTracker.version, goal, today) {
+        var n = 0
+        var d = today.minusDays(1)
+        while (true) {
+            val t = FaceDownTracker.screenOnOn(d) ?: break
+            if (t > goal) break
+            n++
+            d = d.minusDays(1)
+        }
+        n
+    }
+    val todayOver = (now.screenTime ?: 0L) > goal
+    val longest = remember(FaceDownTracker.version, today) { FaceDownTracker.longestBreakOn(today) }
+    val week = remember(FaceDownTracker.version, today) {
+        (6 downTo 0).map { back ->
+            val d = today.minusDays(back.toLong())
+            val counts = IntArray(24)
+            FaceDownTracker.unlockTimesOn(d).forEach { counts[it.toLocalTime().hour]++ }
+            d to counts
+        }
+    }
 
     // Bars grow in after the page opens (and again when switching week/month).
     val grow = remember { Animatable(0f) }
@@ -118,6 +144,35 @@ fun DashboardSheet(onDismiss: () -> Unit) {
             Row(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth().padding(top = 14.dp)) {
                 BigStat(formatDuration(now.faceDown ?: 0L), "face down")
                 BigStat("${now.wakes ?: 0}", "screen on")
+            }
+        }
+        Staggered(sheet.progress, 3, n, sheet.rise) {
+            Row(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth().padding(top = 14.dp)) {
+                BigStat(longest?.let(::formatDuration) ?: "—", "longest break")
+                BigStat(
+                    Focus.minutesOn(today).takeIf { it > 0 }?.let { formatDuration(it * 60_000L) } ?: "—",
+                    "focused" + Focus.countOn(today).takeIf { it > 1 }?.let { " · $it times" }.orEmpty(),
+                )
+            }
+        }
+        Staggered(sheet.progress, 3, n, sheet.rise) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(top = 20.dp)) {
+                Text(
+                    when {
+                        streak == 0 && todayOver -> "over your ${formatDuration(goal)} goal today"
+                        streak == 0 -> "under your ${formatDuration(goal)} goal so far today"
+                        else -> "$streak ${if (streak == 1) "day" else "days"} in a row under ${formatDuration(goal)}"
+                    },
+                    color = ink,
+                    fontSize = ts(16f),
+                    fontWeight = FontWeight.Light,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    if (streak > 0 && todayOver) "today is over: the streak ends tonight" else "streak · goal set in Settings › Daily",
+                    color = SheetFaint,
+                    fontSize = ts(11f),
+                )
             }
         }
         Staggered(sheet.progress, 4, n, sheet.rise) {
@@ -155,6 +210,9 @@ fun DashboardSheet(onDismiss: () -> Unit) {
         }
         Staggered(sheet.progress, 10, n, sheet.rise) {
             MoodRow(logs, ink, month)
+        }
+        Staggered(sheet.progress, 11, n, sheet.rise) {
+            UnlockHeat(week, ink)
         }
 
         Spacer(Modifier.height(40.dp))
@@ -282,5 +340,49 @@ private fun DayMood(mood: Int?, sizeDp: Int, ink: Color) {
     if (mood != null) MoodPie(mood, size = sizeDp.dp, color = ink)
     else Canvas(Modifier.width(sizeDp.dp).height(sizeDp.dp)) {
         drawCircle(Color(0xFF2E2E2E), 1.5.dp.toPx())
+    }
+}
+
+
+/** Unlocks per hour over the last 7 days: one row per day, one cell per hour, brighter = more. */
+@Composable
+private fun UnlockHeat(week: List<Pair<LocalDate, IntArray>>, ink: Color) {
+    val max = week.maxOf { (_, c) -> c.max() }.coerceAtLeast(1)
+    val busiest = (0 until 24).maxByOrNull { h -> week.sumOf { it.second[h] } }
+    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth().padding(top = 26.dp)) {
+        Text("Unlocks by hour", color = ink, fontSize = ts(20f), fontWeight = FontWeight.Light)
+        Text(
+            if (week.all { (_, c) -> c.sum() == 0 }) "no unlocks logged yet" else "busiest around ${"%02d:00".format(busiest)}",
+            color = SheetFaint,
+            fontSize = ts(12f),
+        )
+        Spacer(Modifier.height(10.dp))
+        week.forEach { (day, counts) ->
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 1.5.dp)) {
+                Text(
+                    day.dayOfWeek.getDisplayName(TextStyle.NARROW, Locale.getDefault()),
+                    color = SheetFaint,
+                    fontSize = ts(10f),
+                    modifier = Modifier.width(18.dp),
+                )
+                Canvas(Modifier.weight(1f).height(12.dp)) {
+                    val gap = 1.5.dp.toPx()
+                    val w = (size.width - gap * 23) / 24
+                    for (h in 0 until 24) {
+                        val v = counts[h]
+                        val a = if (v == 0) 0.05f else 0.18f + 0.82f * v / max
+                        drawRoundRect(
+                            ink.copy(alpha = a),
+                            Offset(h * (w + gap), 0f),
+                            Size(w, size.height),
+                            CornerRadius(2.dp.toPx()),
+                        )
+                    }
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(start = 18.dp, top = 4.dp)) {
+            listOf("0", "6", "12", "18").forEach { Text(it, color = SheetFaint, fontSize = ts(10f), modifier = Modifier.weight(1f)) }
+        }
     }
 }

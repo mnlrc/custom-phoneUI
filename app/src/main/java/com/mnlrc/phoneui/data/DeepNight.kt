@@ -37,7 +37,7 @@ object DeepNight {
     private val WHATSAPP = setOf("com.whatsapp", "com.whatsapp.w4b")
     private val DIALERS = setOf("com.samsung.android.dialer", "com.google.android.dialer", "com.android.dialer")
     private val MESSAGES = setOf("com.samsung.android.messaging", "com.google.android.apps.messaging", "com.android.mms")
-    private val CALENDARS = setOf("com.samsung.android.calendar", "com.google.android.calendar", "com.android.calendar")
+    val CALENDARS = setOf("com.samsung.android.calendar", "com.google.android.calendar", "com.android.calendar")
 
     private lateinit var prefs: SharedPreferences
 

@@ -1,5 +1,6 @@
 package com.mnlrc.phoneui.ui
 
+import androidx.compose.ui.unit.em
 import android.content.ComponentName
 import android.graphics.Rect
 import androidx.compose.animation.core.Animatable
@@ -81,7 +82,7 @@ fun FavoritesColumn(
     val density = LocalDensity.current
     val sizeScale = UiSettings.textScale
     val align = UiSettings.homeAlign
-    val slot = SLOT * sizeScale
+    val slot = SLOT * sizeScale * UiSettings.appSpacing
     val slotPx = with(density) { slot.toPx() }
     // Which way a lifted name leans, and where it grows from.
     val leanDir = when (align) { HomeAlign.RIGHT -> -1f; HomeAlign.LEFT -> 1f; HomeAlign.CENTER -> 0f }
@@ -133,15 +134,7 @@ fun FavoritesColumn(
     Box(
         modifier
             .fillMaxWidth()
-            .height(slot * n)
-            // Tell home a touch started here (its long-press must not open settings), without
-            // consuming it: the apps can then still scroll when they don't fit.
-            .pointerInput(Unit) {
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                    onTouchStart()
-                }
-            },
+            .height(slot * n),
     ) {
         entries.forEachIndexed { index, app ->
             key(app.component) {
@@ -208,8 +201,18 @@ fun FavoritesColumn(
                         color = LocalInk.current,
                         fontSize = (FONT_SP * sizeScale).sp,
                         fontWeight = FontWeight.Light,
+                        letterSpacing = UiSettings.letterSpacing.em,
                         modifier = Modifier
                             .onGloballyPositioned { coords[app.component] = it }
+                            // Only a touch on the name itself is "on an app": the rest of the row
+                            // stays home (a long-press there opens settings). Not consumed, so the
+                            // apps can still scroll when they don't fit.
+                            .pointerInput(Unit) {
+                                awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                    onTouchStart()
+                                }
+                            }
                             .graphicsLayer {
                                 scaleX = scale
                                 scaleY = scale
@@ -247,7 +250,7 @@ fun FavoritesColumn(
                                     onLaunch(app.component, bounds)
                                 }
                             }
-                            .padding(horizontal = 16.dp, vertical = 5.dp * sizeScale),
+                            .padding(horizontal = 8.dp, vertical = 5.dp * sizeScale),
                     )
                 }
             }

@@ -1,5 +1,10 @@
 package com.mnlrc.phoneui.ui
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.pointer.changedToDown
+import androidx.compose.ui.input.pointer.pointerInput
+import kotlin.math.roundToInt
 import com.mnlrc.phoneui.data.StarStyle
 import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
@@ -105,13 +110,17 @@ fun AmbientBackground(
     stars: List<Long>,
     ripples: Ripples,
     modifier: Modifier = Modifier,
+    /** Overrides for the other pages (app list, calendar), which choose their own effects. */
+    skyOn: Boolean = UiSettings.fxOn(Fx.SKY),
+    ripplesOn: Boolean = UiSettings.fxOn(Fx.RIPPLES),
+    homeOnly: Boolean = true,
 ) {
-    val sky = UiSettings.fxOn(Fx.SKY)
-    val glow = UiSettings.fxOn(Fx.GLOW) && !night && UiSettings.glowLevel > 0f
-    val aurora = UiSettings.fxOn(Fx.AURORA) && night
-    val constellation = UiSettings.fxOn(Fx.CONSTELLATION)
-    val ripplesOn = UiSettings.fxOn(Fx.RIPPLES)
-    val skyTop = remember(minute, night) { skyColor(minute, night) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val sky = skyOn
+    val glow = homeOnly && UiSettings.fxOn(Fx.GLOW) && !night && UiSettings.glowLevel > 0f
+    val aurora = homeOnly && UiSettings.fxOn(Fx.AURORA) && night
+    val constellation = homeOnly && UiSettings.fxOn(Fx.CONSTELLATION)
+    val skyTop = remember(minute, night, UiSettings.dayTint, UiSettings.seasonTint) { skyColor(context, minute, night) }
     val glowColor = remember(minute) { glowColor(minute) }
     // Each star gets a fixed place from its unlock time.
     val starPoints = remember(stars) {
@@ -262,22 +271,78 @@ private fun DrawScope.drawAurora(t: Float, ink: Color, centerY: Float?) {
     }
 }
 
-/** The top of the sky: a barely visible tint that follows the day. */
-private fun skyColor(minute: Int, night: Boolean): Color {
-    if (night) return Color(0xFF0A0E24)
-    return keyframes(
+/**
+ * The top of the sky. The day's colors (night blue, dawn, day blue, dusk) are pinned to sunrise
+ * and sunset: with the season tint on, those follow the real times for the date (and roughly
+ * where you are), and the colors lean toward the season's (steel blue in winter, teal in spring,
+ * gold in summer, copper in autumn). The day tint sets how strongly the colors change at all.
+ */
+private fun skyColor(context: android.content.Context, minute: Int, night: Boolean): Color {
+    val season = UiSettings.seasonTint
+    val today = java.time.LocalDate.now()
+    val lat = runCatching {
+        context.getSharedPreferences("weather", android.content.Context.MODE_PRIVATE).getString("lat", null)?.toDouble()
+    }.getOrNull() ?: 46.0
+    val (riseReal, setReal) = sunTimes(today, lat)
+    val follow = (season * 2f).coerceAtMost(1f)
+    val rise = (7 * 60 + (riseReal - 7 * 60) * follow).roundToInt()
+    val set = (19 * 60 + (setReal - 19 * 60) * follow).roundToInt()
+
+    val base = if (night) Color(0xFF0A0E24) else keyframes(
         minute,
         listOf(
             0 to Color(0xFF0A0E24),
-            5 * 60 to Color(0xFF141A3A),
-            7 * 60 to Color(0xFF3A2C4C), // dawn
-            10 * 60 to Color(0xFF1C3450),
-            15 * 60 to Color(0xFF1E3A52),
-            18 * 60 + 30 to Color(0xFF4A2A22), // dusk
-            21 * 60 + 30 to Color(0xFF151230),
+            (rise - 120).coerceAtLeast(1) to Color(0xFF141A3A),
+            rise to Color(0xFF3A2C4C), // dawn
+            rise + 180 to Color(0xFF1C3450),
+            (set - 240).coerceAtLeast(rise + 181) to Color(0xFF1E3A52),
+            set to Color(0xFF4A2A22), // dusk
+            (set + 150).coerceAtMost(24 * 60 - 1) to Color(0xFF151230),
             24 * 60 to Color(0xFF0A0E24),
-        ),
+        ).sortedBy { it.first },
     )
+    // Day tint: 0 = one flat color all day, 50% = as designed, 100% = twice as vivid.
+    val k = UiSettings.dayTint * 2f
+    val mid = Color(0xFF1A2238)
+    fun ch(c: Float, m: Float) = (m + (c - m) * k).coerceIn(0f, 1f)
+    var c = Color(ch(base.red, mid.red), ch(base.green, mid.green), ch(base.blue, mid.blue))
+    // Season colors, mostly in daylight.
+    val daylight = if (minute in rise..set) 1f else 0.3f
+    c = lerp(c, seasonColor(today, lat), season * 0.45f * daylight)
+    return c
+}
+
+/** Sunrise and sunset (minutes of the day, local time) for [date] at latitude [lat]. */
+private fun sunTimes(date: java.time.LocalDate, lat: Double): Pair<Int, Int> {
+    val n = date.dayOfYear
+    val decl = Math.toRadians(-23.44 * cos(2 * PI * (n + 10) / 365.0))
+    val phi = Math.toRadians(lat.coerceIn(-65.0, 65.0))
+    val cosW = (-kotlin.math.tan(phi) * kotlin.math.tan(decl)).coerceIn(-1.0, 1.0)
+    val halfDay = Math.toDegrees(kotlin.math.acos(cosW)) / 15.0 * 60.0
+    val zone = java.time.ZoneId.systemDefault()
+    val dst = zone.rules.getDaylightSavings(date.atTime(12, 0).atZone(zone).toInstant()).toMinutes()
+    val noon = 12 * 60 + dst
+    return (noon - halfDay).roundToInt() to (noon + halfDay).roundToInt()
+}
+
+/** The season's color for [date], blended smoothly from one season to the next. */
+private fun seasonColor(date: java.time.LocalDate, lat: Double): Color {
+    // Mid-winter, mid-spring, mid-summer, mid-autumn (northern hemisphere), by day of the year.
+    val centers = listOf(15, 105, 196, 288)
+    val colors = listOf(Color(0xFF2C4A70), Color(0xFF2A5A50), Color(0xFF6A4E20), Color(0xFF6A3418))
+    var d = date.dayOfYear
+    if (lat < 0) d = (d + 182) % 365
+    for (i in 0 until 4) {
+        val from = centers[i]
+        val to = if (i == 3) centers[0] + 365 else centers[i + 1]
+        val dd = if (d < centers[0]) d + 365 else d
+        if (dd in from..to) {
+            val t = (dd - from).toFloat() / (to - from)
+            val e = 0.5f - 0.5f * cos(t * PI.toFloat()) // eased
+            return lerp(colors[i], colors[(i + 1) % 4], e)
+        }
+    }
+    return colors[0]
 }
 
 /** The glow behind the clock: cool at dawn, neutral at midday, warm in the evening. */
@@ -347,3 +412,53 @@ fun Modifier.shimmer(enabled: Boolean, color: Color): Modifier {
         }
 }
 
+
+
+/**
+ * The app list's and calendar's backdrop: the same sky as home and touch ripples, each optional.
+ * Draws nothing (and costs nothing) when both are off or the page is resting.
+ */
+@Composable
+fun PageAmbient(sky: Boolean, ripples: Boolean, modifier: Modifier = Modifier, content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit) {
+    val low = com.mnlrc.phoneui.data.LocalLowPower.current
+    val skyOn = sky && !low
+    val ripplesOn = ripples && !low
+    val r = rememberRipples()
+    var minute by remember { androidx.compose.runtime.mutableIntStateOf(java.time.LocalTime.now().let { it.hour * 60 + it.minute }) }
+    LaunchedEffect(skyOn) {
+        while (skyOn) {
+            val now = java.time.LocalTime.now()
+            minute = now.hour * 60 + now.minute
+            delay((60 - now.second) * 1000L + 50)
+        }
+    }
+    androidx.compose.foundation.layout.Box(
+        modifier.pointerInput(ripplesOn) {
+            if (!ripplesOn) return@pointerInput
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                    event.changes.forEach { if (it.changedToDown()) r.add(it.position) }
+                }
+            }
+        },
+    ) {
+        if (skyOn || ripplesOn) {
+            AmbientBackground(
+                minute = minute,
+                night = com.mnlrc.phoneui.data.LocalNight.current,
+                ink = com.mnlrc.phoneui.data.LocalInk.current,
+                time = { 0f },
+                breath = { 0f },
+                glowCenter = { null },
+                stars = emptyList(),
+                ripples = r,
+                modifier = Modifier.matchParentSize(),
+                skyOn = skyOn,
+                ripplesOn = ripplesOn,
+                homeOnly = false,
+            )
+        }
+        content()
+    }
+}

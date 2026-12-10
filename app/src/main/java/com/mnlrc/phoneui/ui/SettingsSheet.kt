@@ -125,7 +125,8 @@ data class SettingStepper(
     val onPlus: () -> Unit,
 ) : SettingRow
 
-data class SettingSection(val name: String, val items: List<SettingRow>)
+/** [resetKeys]: the settings that "Reset to defaults" at the bottom of the page forgets. */
+data class SettingSection(val name: String, val items: List<SettingRow>, val resetKeys: List<String> = emptyList())
 
 /** Settings text follows the text-size setting (and is 20% smaller than the first versions). */
 @Composable
@@ -331,6 +332,22 @@ fun SettingsSheet(
                                 is SettingStepper -> SheetStepper(item)
                             }
                         }
+                    }
+                    if (section.resetKeys.isNotEmpty()) {
+                        // Two taps, so it can't happen by accident.
+                        var armed by remember(shown) { mutableStateOf(false) }
+                        LaunchedEffect(armed) { if (armed) { kotlinx.coroutines.delay(3000); armed = false } }
+                        Spacer(Modifier.height(36.dp))
+                        Text(
+                            if (armed) "tap again to reset" else "Reset to defaults",
+                            color = if (armed) ink else SheetFaint,
+                            fontSize = ts(14f),
+                            modifier = Modifier
+                                .clickable(interactionSource = null, indication = null) {
+                                    if (armed) { UiSettings.reset(section.resetKeys); armed = false } else armed = true
+                                }
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                        )
                     }
                     Spacer(Modifier.height(64.dp))
                 }

@@ -94,7 +94,8 @@ fun LauncherPager(
         // and closes the moment you start dragging away (or anything sends you elsewhere).
         val dragging by pager.interactionSource.collectIsDraggedAsState()
         // Deep night level 3 locks the app list: no keyboard either.
-        val listLocked = LocalDeepNight.current >= DeepNight.SLEEP
+        val focusing = com.mnlrc.phoneui.data.Focus.active
+        val listLocked = LocalDeepNight.current >= DeepNight.SLEEP || focusing
         val keyboardWanted = !listLocked && !dragging && pager.targetPage == PAGE_APPS && pager.currentPage == PAGE_APPS
         LaunchedEffect(keyboardWanted, resumes) {
             if (keyboardWanted) {
@@ -135,7 +136,7 @@ fun LauncherPager(
         ) { page ->
             when (page) {
                 // Pages off screen are "low power" too: their shimmer and animations rest.
-                PAGE_APPS -> if (listLocked) LockedList() else CompositionLocalProvider(
+                PAGE_APPS -> if (listLocked) LockedList(focusing) else CompositionLocalProvider(
                     LocalLowPower provides (LocalLowPower.current || pager.currentPage != PAGE_APPS),
                 ) { AppListScreen(
                     apps = apps,
@@ -152,6 +153,7 @@ fun LauncherPager(
                         clearQueryOnReturn = true
                     },
                     onToggleFavorite = onToggleFavorite,
+                    onFocusStarted = { scope.launch { pager.animateScrollToPage(PAGE_HOME) } },
                 ) }
                 // Home's living details (weather icon, charging comet) pause while home is off
                 // screen, so the app list and calendar don't keep drawing them in the background.
@@ -183,14 +185,15 @@ fun LauncherPager(
 
 /** Deep night level 3: the app list rests until morning. */
 @Composable
-private fun LockedList() {
+private fun LockedList(focusing: Boolean) {
     val soft = com.mnlrc.phoneui.data.LocalNightTint.current.soft
     androidx.compose.foundation.layout.Box(
         androidx.compose.ui.Modifier.fillMaxSize(),
         contentAlignment = androidx.compose.ui.Alignment.Center,
     ) {
         androidx.compose.material3.Text(
-            "the app list is asleep\nuntil ${com.mnlrc.phoneui.data.formatMinute(UiSettings.nightEnd)}",
+            if (focusing) "the app list rests\nwhile you focus"
+            else "the app list is asleep\nuntil ${com.mnlrc.phoneui.data.formatMinute(UiSettings.nightEnd)}",
             color = soft,
             fontSize = androidx.compose.ui.unit.TextUnit(17f, androidx.compose.ui.unit.TextUnitType.Sp),
             fontWeight = androidx.compose.ui.text.font.FontWeight.Light,

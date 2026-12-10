@@ -1,5 +1,9 @@
 package com.mnlrc.phoneui.ui
 
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.layout.padding
+import kotlin.math.roundToInt
+import androidx.compose.ui.draw.drawWithContent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -306,5 +310,141 @@ fun BatteryLine(battery: BatteryState, modifier: Modifier = Modifier, tint: Colo
             drawLine(c, Offset(x0 - grow, y - dy), Offset(x1 + grow, y - dy), sw, StrokeCap.Round)
             drawLine(c, Offset(x0 - grow, y + dy), Offset(x1 + grow, y + dy), sw, StrokeCap.Round)
         }
+    }
+}
+
+// --- More battery styles: fill, arc, edge, hourglass ---------------------------------------------
+
+/**
+ * "Fill": the clock's digits are the battery. Below the level they're full strength, above it
+ * they're dim, like a glass filled to the level.
+ */
+fun Modifier.fillLevel(level: () -> Float, tint: Color): Modifier = this
+    .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+    .drawWithContent {
+        drawContent()
+        // The digits' ink sits roughly between 24% and 80% of the text's height.
+        val top = size.height * 0.24f
+        val bottom = size.height * 0.80f
+        val y = bottom - (bottom - top) * level().coerceIn(0f, 1f)
+        drawRect(
+            Color.Black,
+            topLeft = Offset.Zero,
+            size = Size(size.width, y),
+            alpha = 0.7f,
+            blendMode = androidx.compose.ui.graphics.BlendMode.DstOut,
+        )
+        // A thin line of the battery color at the level, inside the digits only.
+        drawRect(
+            tint,
+            topLeft = Offset(0f, y - 0.75.dp.toPx()),
+            size = Size(size.width, 1.5.dp.toPx()),
+            blendMode = androidx.compose.ui.graphics.BlendMode.SrcAtop,
+        )
+    }
+
+/** "Arc": half a ring over the clock, like a horizon, filling from left to right. */
+@Composable
+fun BatteryArc(battery: BatteryState, tint: Color, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    val a = rememberBatteryAnim(battery)
+    Box(
+        contentAlignment = Alignment.BottomCenter,
+        modifier = modifier.drawBehind {
+            val stroke = 3.dp.toPx()
+            val r = minOf(size.width / 2f, size.height * 0.92f) - stroke * 2f
+            val c = Offset(size.width / 2f, size.height * 0.95f)
+            val topLeft = Offset(c.x - r, c.y - r)
+            val arcSize = Size(r * 2f, r * 2f)
+            drawArc(tint.copy(alpha = 0.12f), 180f, 180f, false, topLeft, arcSize, style = Stroke(1.5.dp.toPx(), cap = StrokeCap.Round))
+            val level = a.shown.value.coerceIn(0f, 1f)
+            val breath = 1f - a.chargeVis.value * (1f - a.breath.value)
+            if (level > 0.002f) {
+                drawArc(tint.copy(alpha = breath), 180f, 180f * level, false, topLeft, arcSize, style = Stroke(stroke, cap = StrokeCap.Round))
+                val ang = Math.toRadians(180.0 + 180.0 * level)
+                val head = Offset(c.x + r * cos(ang).toFloat(), c.y + r * sin(ang).toFloat())
+                drawCircle(tint.copy(alpha = 0.18f * breath), radius = stroke * 2.4f, center = head)
+                drawCircle(tint.copy(alpha = breath), radius = stroke * 0.95f, center = head)
+            }
+        },
+    ) {
+        Box(Modifier.padding(bottom = 6.dp)) { content() }
+    }
+}
+
+/**
+ * "Edge": a thin line around the screen's border, starting at the top center and running
+ * clockwise; its length is the battery level.
+ */
+fun androidx.compose.ui.graphics.drawscope.DrawScope.drawBatteryEdge(level: Float, tint: Color) {
+    val inset = 2.dp.toPx()
+    val r = 34.dp.toPx() // close to a phone's rounded corners
+    val w = size.width
+    val h = size.height
+    val path = androidx.compose.ui.graphics.Path().apply {
+        moveTo(w / 2f, inset)
+        lineTo(w - inset - r, inset)
+        arcTo(androidx.compose.ui.geometry.Rect(w - inset - 2 * r, inset, w - inset, inset + 2 * r), -90f, 90f, false)
+        lineTo(w - inset, h - inset - r)
+        arcTo(androidx.compose.ui.geometry.Rect(w - inset - 2 * r, h - inset - 2 * r, w - inset, h - inset), 0f, 90f, false)
+        lineTo(inset + r, h - inset)
+        arcTo(androidx.compose.ui.geometry.Rect(inset, h - inset - 2 * r, inset + 2 * r, h - inset), 90f, 90f, false)
+        lineTo(inset, inset + r)
+        arcTo(androidx.compose.ui.geometry.Rect(inset, inset, inset + 2 * r, inset + 2 * r), 180f, 90f, false)
+        lineTo(w / 2f, inset)
+    }
+    drawPath(path, tint.copy(alpha = 0.08f), style = Stroke(1.dp.toPx()))
+    val measure = androidx.compose.ui.graphics.PathMeasure()
+    measure.setPath(path, false)
+    val part = androidx.compose.ui.graphics.Path()
+    measure.getSegment(0f, measure.length * level.coerceIn(0f, 1f), part, true)
+    drawPath(part, tint.copy(alpha = 0.75f), style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
+}
+
+/** The animated level for [drawBatteryEdge] (home draws it around the whole screen). */
+@Composable
+fun rememberEdgeLevel(battery: BatteryState): () -> Float {
+    val a = rememberBatteryAnim(battery)
+    return { a.shown.value }
+}
+
+/**
+ * "Hourglass": a small hourglass of dots under the clock. The top holds what's left of the
+ * battery, the bottom what's been used.
+ */
+@Composable
+fun BatteryHourglass(battery: BatteryState, tint: Color, modifier: Modifier = Modifier) {
+    val a = rememberBatteryAnim(battery)
+    androidx.compose.foundation.Canvas(modifier) {
+        val rows = 5
+        val perBulb = rows * (rows + 1) / 2 // 15
+        val left = (a.shown.value.coerceIn(0f, 1f) * perBulb).roundToInt()
+        val step = size.height / (rows * 2 + 1)
+        val dot = minOf(step, size.width / rows) * 0.28f
+        // Top bulb rows from the neck up: 1, 2, 3, 4, 5 dots; sand settles near the neck.
+        var sand = left
+        for (k in 0 until rows) {
+            val n = k + 1
+            val y = size.height / 2f - (k + 1) * step
+            for (j in 0 until n) {
+                val x = size.width / 2f + (j - (n - 1) / 2f) * step
+                val full = sand > 0
+                if (full) sand--
+                drawCircle(tint.copy(alpha = if (full) 0.85f else 0.12f), dot, Offset(x, y))
+            }
+        }
+        // Bottom bulb rows from the bottom up: 5, 4, 3, 2, 1; what was used piles up there.
+        var used = perBulb - left
+        for (k in 0 until rows) {
+            val n = rows - k
+            val y = size.height / 2f + (rows - k) * step
+            for (j in 0 until n) {
+                val x = size.width / 2f + (j - (n - 1) / 2f) * step
+                val full = used > 0
+                if (full) used--
+                drawCircle(tint.copy(alpha = if (full) 0.5f else 0.12f), dot, Offset(x, y))
+            }
+        }
+        // The neck.
+        drawCircle(tint.copy(alpha = 0.3f), dot * 0.6f, Offset(size.width / 2f, size.height / 2f))
     }
 }

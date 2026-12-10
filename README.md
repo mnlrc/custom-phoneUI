@@ -40,6 +40,7 @@ A quiet, black-and-white Android launcher. It replaces the home screen with what
 **Look & comfort**
 - Text size and clock size sliders.
 - Text color: white, warm white or dim grey.
+- **Focus**: type "focus" in the app search for a quiet session (timed or open-ended).
 - **Night mode** on a schedule, in one of nine colors at the brightness you choose; home shows fewer apps. Turning it off mid-night only skips that night. **Deep night** goes further: no animations, a hold before apps open, and at level 3 only calls and messages, Do Not Disturb, and a thought parked for the morning.
 - **Low power mode:** off, with battery saver, or always. It stops continuous animations, and home pauses its animations after a few seconds without touch.
 

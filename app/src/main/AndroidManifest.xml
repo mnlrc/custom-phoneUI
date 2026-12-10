@@ -17,6 +17,9 @@
 
     <!-- Face-down timer: keeps the CPU awake ~1 s at screen-off to read the accelerometer. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- "Uninstall" in the app list's long-press menu. -->
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
     <!-- Deep night level 3 turns Do Not Disturb on and off (the user grants it in settings). -->
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
 
@@ -70,5 +73,8 @@
         -->
         <!-- Deep night: checks Do Not Disturb when the night starts and ends. -->
         <receiver android:name=".data.DndReceiver" android:exported="false" />
+        <!-- A timed focus session ends; the gentle "you've been in this app a while" buzz. -->
+        <receiver android:name=".data.FocusReceiver" android:exported="false" />
+        <receiver android:name=".data.ReminderReceiver" android:exported="false" />
     </application>
 </manifest>

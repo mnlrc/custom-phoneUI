@@ -35,7 +35,23 @@ enum class PowerMode(val label: String) {
 enum class HomeAlign(val label: String) { LEFT("Left"), CENTER("Center"), RIGHT("Right") }
 
 /** How the battery is drawn around the clock. */
-enum class BatteryStyle(val label: String) { RING("Ring"), LINE("Line"), OFF("Off") }
+enum class BatteryStyle(val label: String) {
+    RING("Ring"),
+    LINE("Line"),
+    FILL("Fill"),
+    ARC("Arc"),
+    EDGE("Edge"),
+    HOURGLASS("Hourglass"),
+    OFF("Off"),
+}
+
+/** The battery's color once it runs low. */
+enum class LowColor(val label: String, val color: Color) {
+    RED("Red", Color(0xFFFF4B3E)),
+    ORANGE("Orange", Color(0xFFFF8A3D)),
+    PINK("Pink", Color(0xFFFF5FA0)),
+    YELLOW("Yellow", Color(0xFFFFD23D)),
+}
 
 /** Color of the main text (clock, apps). */
 enum class TextColor(val label: String, val color: Color) {
@@ -238,7 +254,97 @@ object UiSettings {
         skyLevel = sp.getFloat("skyLevel", 0.5f)
         glowLevel = sp.getFloat("glowLevel", 0.5f)
         nightTint = runCatching { NightTint.valueOf(sp.getString("nightTint", null)!!) }.getOrDefault(NightTint.MONO)
+        clock24 = sp.getBoolean("clock24", android.text.format.DateFormat.is24HourFormat(app))
+        showSeconds = sp.getBoolean("showSeconds", false)
+        dayTint = sp.getFloat("dayTint", 0.5f)
+        seasonTint = sp.getFloat("seasonTint", 0.5f)
+        appSpacing = sp.getFloat("appSpacing", 1f)
+        letterSpacing = sp.getFloat("letterSpacing", 0f)
+        listSky = sp.getBoolean("listSky", false)
+        listRipples = sp.getBoolean("listRipples", true)
+        listShimmer = sp.getBoolean("listShimmer", true)
+        listTextScale = sp.getFloat("listTextScale", 1f)
+        listAlign = runCatching { HomeAlign.valueOf(sp.getString("listAlign", null)!!) }.getOrDefault(HomeAlign.LEFT)
+        calSky = sp.getBoolean("calSky", false)
+        calRipples = sp.getBoolean("calRipples", true)
+        calShimmer = sp.getBoolean("calShimmer", true)
+        lowBatteryOn = sp.getBoolean("lowBatteryOn", true)
+        lowBatteryAt = sp.getInt("lowBatteryAt", 20)
+        lowColor = runCatching { LowColor.valueOf(sp.getString("lowColor", null)!!) }.getOrDefault(LowColor.RED)
+        screenGoalMin = sp.getInt("screenGoalMin", 180)
+        reminderMin = sp.getInt("reminderMin", 20)
+        focusApps = sp.getInt("focusApps", 2)
     }
+
+    // --- Clock, sky, spacing, list and calendar looks, battery, goals -----------------------------
+
+    var clock24 by mutableStateOf(true); private set
+    var showSeconds by mutableStateOf(false); private set
+    /** How strongly the sky changes through the day, and how much the season shifts it (0..1). */
+    var dayTint by mutableFloatStateOf(0.5f); private set
+    var seasonTint by mutableFloatStateOf(0.5f); private set
+    /** Home apps: line spacing (x the default) and letter spacing (em). */
+    var appSpacing by mutableFloatStateOf(1f); private set
+    var letterSpacing by mutableFloatStateOf(0f); private set
+    var listSky by mutableStateOf(false); private set
+    var listRipples by mutableStateOf(true); private set
+    var listShimmer by mutableStateOf(true); private set
+    var listTextScale by mutableFloatStateOf(1f); private set
+    var listAlign by mutableStateOf(HomeAlign.LEFT); private set
+    var calSky by mutableStateOf(false); private set
+    var calRipples by mutableStateOf(true); private set
+    var calShimmer by mutableStateOf(true); private set
+    var lowBatteryOn by mutableStateOf(true); private set
+    var lowBatteryAt by mutableIntStateOf(20); private set
+    var lowColor by mutableStateOf(LowColor.RED); private set
+    /** Daily screen-time goal, in minutes (for streaks). */
+    var screenGoalMin by mutableIntStateOf(180); private set
+    /** Gentle reminder after this many minutes in one app (0 = off). */
+    var reminderMin by mutableIntStateOf(20); private set
+    /** How many home apps stay during a focus session. */
+    var focusApps by mutableIntStateOf(2); private set
+
+    private fun put(key: String, v: Any) {
+        sp.edit().apply {
+            when (v) {
+                is Boolean -> putBoolean(key, v)
+                is Int -> putInt(key, v)
+                is Float -> putFloat(key, v)
+                is Enum<*> -> putString(key, v.name)
+            }
+        }.apply()
+    }
+
+    fun chooseClock24(on: Boolean) { clock24 = on; put("clock24", on) }
+    fun chooseShowSeconds(on: Boolean) { showSeconds = on; put("showSeconds", on) }
+    fun changeDayTint(v: Float, save: Boolean) { dayTint = v.coerceIn(0f, 1f); if (save) put("dayTint", dayTint) }
+    fun changeSeasonTint(v: Float, save: Boolean) { seasonTint = v.coerceIn(0f, 1f); if (save) put("seasonTint", seasonTint) }
+    fun changeAppSpacing(v: Float, save: Boolean) { appSpacing = v.coerceIn(SPACING_RANGE); if (save) put("appSpacing", appSpacing) }
+    fun changeLetterSpacing(v: Float, save: Boolean) { letterSpacing = v.coerceIn(LETTER_RANGE); if (save) put("letterSpacing", letterSpacing) }
+    fun chooseListSky(on: Boolean) { listSky = on; put("listSky", on) }
+    fun chooseListRipples(on: Boolean) { listRipples = on; put("listRipples", on) }
+    fun chooseListShimmer(on: Boolean) { listShimmer = on; put("listShimmer", on) }
+    fun changeListTextScale(v: Float, save: Boolean) { listTextScale = v.coerceIn(LIST_TEXT_RANGE); if (save) put("listTextScale", listTextScale) }
+    fun chooseListAlign(a: HomeAlign) { listAlign = a; put("listAlign", a) }
+    fun chooseCalSky(on: Boolean) { calSky = on; put("calSky", on) }
+    fun chooseCalRipples(on: Boolean) { calRipples = on; put("calRipples", on) }
+    fun chooseCalShimmer(on: Boolean) { calShimmer = on; put("calShimmer", on) }
+    fun chooseLowBatteryOn(on: Boolean) { lowBatteryOn = on; put("lowBatteryOn", on) }
+    fun chooseLowBatteryAt(n: Int) { lowBatteryAt = n.coerceIn(5, 50); put("lowBatteryAt", lowBatteryAt) }
+    fun chooseLowColor(c: LowColor) { lowColor = c; put("lowColor", c) }
+    fun chooseScreenGoal(min: Int) { screenGoalMin = min.coerceIn(30, 12 * 60); put("screenGoalMin", screenGoalMin) }
+    fun chooseReminder(min: Int) { reminderMin = min; put("reminderMin", min) }
+    fun chooseFocusApps(n: Int) { focusApps = n.coerceIn(0, MAX_APPS); put("focusApps", focusApps) }
+
+    /** Forgets the given settings (back to their defaults). */
+    fun reset(keys: List<String>) {
+        sp.edit().apply { keys.forEach { remove(it) } }.commit()
+        init(app)
+    }
+
+    val SPACING_RANGE = 0.7f..1.8f
+    val LETTER_RANGE = 0f..0.25f
+    val LIST_TEXT_RANGE = 0.8f..1.4f
 
     fun chooseTextColor(c: TextColor) { textColor = c; sp.edit().putString("textColor", c.name).apply() }
     fun chooseMaxApps(n: Int) { maxApps = n.coerceIn(1, MAX_APPS); sp.edit().putInt("maxApps", maxApps).apply() }
